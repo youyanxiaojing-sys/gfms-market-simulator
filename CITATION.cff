@@ -1,0 +1,7 @@
+cff-version: 1.2.0
+message: "引用本项目时请保留作者署名。"
+title: "GFMS 全球金融市场模拟器"
+authors:
+  - name: "YouXiuXiu"
+year: 2026
+license: MIT
