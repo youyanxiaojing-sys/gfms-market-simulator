@@ -187,6 +187,8 @@ class MarketWorld:
         disabled_prototypes: tuple[str, ...] = (),
         company_events: bool = False,
         opening_auction: bool = False,
+        crowd_size: int = 0,
+        crowd_activation_bps: int = 150,
     ) -> None:
         self.seed = int(master_seed)
         self.ruleset = ruleset
@@ -239,6 +241,11 @@ class MarketWorld:
         self._frozen: dict[int, FrozenOrder] = {}
         self._frozen_by_client: dict[str, int] = {}
         self._agents: dict[str, MarketAgent] = {}
+        self.crowd_size = int(crowd_size)
+        self.crowd_activation_bps = int(crowd_activation_bps)
+        self._crowd_keys: tuple[str, ...] = tuple(
+            f"crowd:{index:03d}" for index in range(min(8, self.crowd_size))
+        )
         self._exclude_from_auto = frozenset(exclude_from_auto)
         self._day_index = 0
         self.halted = False
@@ -344,6 +351,8 @@ class MarketWorld:
         self.ledger.assert_invariants()
 
     # ---------- 查询 ----------
+
+        self._create_crowd_agents()
 
     def agent_keys(self) -> tuple[str, ...]:
         return tuple(sorted(self._agents))
@@ -555,6 +564,7 @@ class MarketWorld:
                     {"agent": key, "index": index, "band": band, "day": day.isoformat()},
                 )
 
+        self._schedule_crowd(day, windows)
         self._schedule_feedback()
         close_ms = max(end for _, end in windows)
         self._day_state = {
@@ -587,6 +597,76 @@ class MarketWorld:
             if energy:
                 self.queue_feedback("cost", energy // 10, 5)
 
+
+    def _create_crowd_agents(self) -> None:
+        """群体代理：只在被激活时计算，账户与信念先准备好。"""
+        if not self.crowd_size or not self._crowd_keys:
+            return
+        lot = self.ruleset.lot_size
+        shares_each = max(lot, self.total_shares // (self.crowd_size * 4) // lot * lot)
+        cash_each = max(10_000, self.total_shares * 10_000 // max(1, self.crowd_size) // 4)
+        self._exclude_from_auto = frozenset(set(self._exclude_from_auto) | set(self._crowd_keys))
+        for key in self._crowd_keys:
+            agent = MarketAgent(
+                key=key,
+                kind="retail",
+                cash_available=self.ledger.create_account(key, AccountType.ASSET, self.ruleset.currency, "散户现金"),
+                cash_frozen=self.ledger.create_account(key, AccountType.ASSET, self.ruleset.currency, "散户冻结"),
+                sec_available=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户持股"),
+                sec_frozen=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户冻结股"),
+                sec_pending=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户待交收"),
+                fundamental=FUNDAMENTAL_INITIAL,
+                initial_shares=shares_each,
+                bond=self.ledger.create_account(key, AccountType.ASSET, self._bond_unit, "散户债券"),
+                gold=self.ledger.create_account(key, AccountType.ASSET, self._gold_unit, "散户黄金"),
+            )
+            self._agents[key] = agent
+            self._post("genesis:crowd:cash",
+                       [(self._central, -cash_each), (agent.cash_available, cash_each)],
+                       sim_ms=0, cause="创世：散户初始资金",
+                       idempotency_key=f"genesis:crowd:cash:{key}")
+            self._post("genesis:crowd:sec",
+                       [(self._issuer, -shares_each), (agent.sec_available, shares_each)],
+                       sim_ms=0, cause="创世：散户初始持股",
+                       idempotency_key=f"genesis:crowd:sec:{key}")
+
+    def _schedule_crowd(self, day: date, windows: list[tuple[int, int]]) -> None:
+        """按泊松到达抽取当天被激活的散户，未激活的个体完全不计算。"""
+        if not self.crowd_size or not self._crowd_keys:
+            return
+        gen = self.rng.ephemeral("crowd", "activation", day.isoformat())
+        mean = self.crowd_size * self.crowd_activation_bps * (50 + self.risk) // 1_000_000
+        activated = int(gen.poisson(max(0.0, float(mean))))
+        activated = min(activated, self.crowd_size)
+        for index in range(activated):
+            key = self._crowd_keys[int(gen.integers(0, len(self._crowd_keys)))]
+            start, end = windows[int(gen.integers(0, len(windows)))]
+            when = start + int(gen.integers(0, max(1, end - start)))
+            tilt = max(-20, min(20, self._last_return_bps // 20))
+            side = "buy" if int(gen.integers(0, 100)) < 55 + tilt else "sell"
+            qty = self.ruleset.lot_size * int(gen.integers(1, 4))
+            offset = int(gen.integers(-6, 7)) * self.ruleset.tick_size
+            self.scheduler.schedule(
+                when, Phase.ORDER, f"crowd#{day.isoformat()}#{index}", "crowd_order",
+                {"key": key, "side": side, "qty": qty, "offset": offset, "index": index,
+                 "day": day.isoformat()},
+            )
+
+    def _crowd_order(self, payload: dict, ts: int) -> None:
+        key = str(payload["key"])
+        agent = self._agents.get(key)
+        if agent is None:
+            return
+        mid = self.book.last_price() or agent.fundamental
+        low, high = self.ruleset.price_band(mid)
+        price = self._round_tick(max(low, min(high, mid + int(payload["offset"]))))
+        side = Side.BUY if payload["side"] == "buy" else Side.SELL
+        self.place_order(
+            key, side, int(payload["qty"]), price=price,
+            client_order_id=f"crowd:{payload['day']}:{payload['index']}",
+            ts=ts, previous_close=mid,
+        )
+
     def _pump(self, until_ms: int) -> None:
         day = self._day_state["day"]
         while True:
@@ -594,7 +674,9 @@ class MarketWorld:
             if event is None:
                 break
             self.clock.advance_to(event.time_ms)
-            if event.kind == "agent_order":
+            if event.kind == "crowd_order":
+                self._crowd_order(event.payload, event.time_ms)
+            elif event.kind == "agent_order":
                 self._agent_order(
                     str(event.payload["agent"]),
                     int(event.payload["index"]),

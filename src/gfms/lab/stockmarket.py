@@ -31,6 +31,8 @@ class StockMarket:
         opening_auction: bool = False,
         industries: dict[str, str] | None = None,
         float_ratios: dict[str, int] | None = None,
+        crowd_size: int = 0,
+        crowd_activation_bps: int = 150,
     ) -> None:
         self.ledger = Ledger()
         self.cash_accounts: dict[str, int] = {}
@@ -74,6 +76,8 @@ class StockMarket:
                 company_events=True,
                 opening_auction=opening_auction,
                 exclude_from_auto=exclude_from_auto,
+                crowd_size=crowd_size,
+                crowd_activation_bps=crowd_activation_bps,
             )
 
     def stocks(self) -> tuple[str, ...]:

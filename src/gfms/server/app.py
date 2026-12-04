@@ -71,6 +71,8 @@ class Terminal:
                 opening_auction=True,
                 industries=industries_for(market_key),
                 float_ratios=float_ratios_for(market_key),
+                crowd_size=2_000,
+                crowd_activation_bps=60,
             )
         self.cn = self.markets["CN"]
         self.us = self.markets["US"].worlds["USX"]
