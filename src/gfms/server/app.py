@@ -1192,6 +1192,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(
                 self.terminal.reveal(query.get("market", ["CN"])[0], query.get("stock", ["AAA"])[0])
             )
+        if parsed.path == "/api/sfc":
+            world = self.terminal.multi.markets["CN:AAA"].market
+            self._json({"ok": True, **world.sfc.summary()})
+            return
         if parsed.path == "/api/gold":
             world = self.terminal.multi.markets["CN:AAA"].market
             self._json({"ok": True, **world.gold.explain()})

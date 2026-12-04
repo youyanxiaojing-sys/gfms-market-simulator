@@ -35,6 +35,7 @@ from gfms.core.matching import (
 )
 from gfms.core.rng import StreamRegistry
 from gfms.core.ruleset import Ruleset
+from gfms.core.sfc import SfcEconomy
 from gfms.core.scheduler import Phase, Scheduler
 
 FUNDAMENTAL_INITIAL = 10_000
@@ -253,6 +254,8 @@ class MarketWorld:
         self.exogenous_drift_bps = 0
         self.bond = BondModel()
         self.gold = GoldModel()
+        self.sfc = SfcEconomy()
+        self.sfc.initialise()
         self.macro = MacroBook()
         self.earnings: list = []
         self._last_actual_bps = 300
@@ -260,6 +263,7 @@ class MarketWorld:
         self.delisted = False
         self._sub_price_days = 0
         self.intervention_count = 0  # 管理员强制注入的次数，进入实验元数据
+        self.vol_memory_bps = 0  # 波动记忆，慢衰减，形成波动聚集
         # 复权事件：(日序号, 拆股倍数)。后复权乘历史，前复权除未来。
         self.adjust_events: list[tuple[int, int]] = []
         # 多尺度反馈：金融冲击经过不同滞后才进入实体经济（任务书 5.5 / A14）。
@@ -307,7 +311,14 @@ class MarketWorld:
             elif agent_kinds:
                 kind = kinds[index % len(kinds)]
             else:
-                kind = kinds[int(self.rng.ephemeral("genesis", "kind", key).integers(0, len(kinds)))]
+                # 按打乱后的配额轮转，保证每个世界都有人群多样性，
+                # 避免某个种子恰好抽到四个趋势、一个价值，整条价格序列被动量主导。
+                if not hasattr(self, "_kind_roster"):
+                    essentials = [kind for kind in ("noise", "mm") if kind in kinds]
+                    rest = [kind for kind in kinds if kind not in essentials]
+                    self.rng.ephemeral("genesis", "kind_order").shuffle(rest)
+                    self._kind_roster = tuple(essentials + rest)
+                kind = self._kind_roster[index % len(self._kind_roster)]
             agent = MarketAgent(
                 key=key,
                 kind=kind,
@@ -399,7 +410,11 @@ class MarketWorld:
         self._unlock_pending(day)
         risk_gen = self.rng.ephemeral("world", "risk", day.isoformat())
         fear = max(-25, min(25, -self._last_return_bps // 20))
-        self.risk = max(5, min(200, self.risk + self.risk_bias + (50 - self.risk) // 5 + fear + int(risk_gen.integers(-10, 11))))
+        # 已实现波动会抬高恐惧，这是波动聚集的结构性来源，不是外加噪声。
+        self.vol_memory_bps = (self.vol_memory_bps * 9 + abs(self._last_return_bps)) // 10
+        realized = min(60, self.vol_memory_bps // 4)
+        self.risk = max(5, min(200, self.risk + self.risk_bias + (50 - self.risk) // 10
+                               + fear + realized + int(risk_gen.integers(-10, 11))))
 
         macro_shock = clamp((self.risk - 50) // 2 - self._last_return_bps // 10, -200, 200)
         self.macro.state.step(macro_shock)
@@ -534,11 +549,17 @@ class MarketWorld:
             agent = self._agents[key]
             gate = self.rng.ephemeral("agent", key, "fundamental", day.isoformat())
             shock_bps = int(gate.integers(-25, 26))
-            visible_event_drift = sum(
-                event.current_effect_bps()
-                for event in self.events.active
-                if self.events.prototypes[event.prototype_key].level <= agent.attention
-            )
+            # 事件冲击当天一次性计入，之后只留四分之一的余波：
+            # 价格跳空而不是连续多天同向漂移，避免人为制造收益自相关。
+            visible_event_drift = 0
+            for event in self.events.active:
+                if self.events.prototypes[event.prototype_key].level > agent.attention:
+                    continue
+                effect = event.current_effect_bps()
+                if event.day_index == self._day_index:
+                    visible_event_drift += effect
+                else:
+                    visible_event_drift += effect // 4
             network_drift = drift_bps - self.events.daily_drift_bps()
             # 传闻：注意力越低越容易信，澄清后情绪清零
             sentiment = self.rumor_sentiment_bps * max(0, 6 - agent.attention) // 3
@@ -553,6 +574,8 @@ class MarketWorld:
                 continue
             # 注意力随波动上升：高波动时代理更频繁地看盘下单，形成波动聚集的结构性反馈。
             extra = 2 if self.risk > 90 else (1 if self.risk > 50 else 0)
+            if self.vol_memory_bps > 120:
+                extra += 1
             for index in range(int(gate.integers(1, 4)) + extra):
                 start, end = windows[int(gate.integers(0, len(windows)))]
                 when = start + int(gate.integers(0, max(1, end - start)))
@@ -564,6 +587,7 @@ class MarketWorld:
                     {"agent": key, "index": index, "band": band, "day": day.isoformat()},
                 )
 
+        self._sfc_step()
         self._schedule_crowd(day, windows)
         self._schedule_feedback()
         close_ms = max(end for _, end in windows)
@@ -578,6 +602,33 @@ class MarketWorld:
     def queue_feedback(self, channel: str, amount_bps: int, lag_days: int) -> None:
         """把一次金融冲击排进实体经济通道，按各自时间尺度延迟生效。"""
         self._lagged.append((self._day_index + max(1, int(lag_days)), channel, int(amount_bps)))
+
+
+    def _sfc_step(self) -> None:
+        """六部门流量：信贷、工资、消费、税收与进出口，每一步都两面记账。"""
+        state = self.macro.state
+        scale = 1_000_000
+        # 信贷：利率低于中性时扩张，高于中性时收缩
+        gap = state.neutral_rate_bps - state.policy_rate_bps
+        # 正常经营总有周转性信贷需求；利率越松扩张越快，越紧则收缩甚至净偿还
+        growth_pct = 4 + min(200, max(0, gap)) // 20
+        if gap < -100:
+            growth_pct = 2
+        self.sfc.lend("banks", "firms", scale * growth_pct // 100)
+        if gap < -150:
+            self.sfc.repay("banks", "firms", scale * min(120, -gap) // 200)
+        # 工资与消费：企业付薪，家庭消费，货币只是转移
+        self.sfc.pay("firms", "households", scale * (100 + max(-40, min(40, state.output_gap_bps // 10))) // 100)
+        self.sfc.pay("households", "firms", scale * (90 + max(-30, min(30, (state.consumer_confidence - 100) // 2))) // 100)
+        # 税收与财政支出
+        self.sfc.pay("firms", "government", scale * 20 // 100)
+        self.sfc.pay("government", "firms", scale * (22 if state.output_gap_bps < 0 else 16) // 100)
+        # 进出口：外需随产出缺口变化
+        self.sfc.pay("foreign", "firms", scale * (12 + max(-6, min(6, state.output_gap_bps // 100))) // 100)
+        self.sfc.pay("firms", "foreign", scale * 10 // 100)
+        problems = self.sfc.check()
+        if problems:
+            raise GFMSError("SFC 部门账不平衡：" + "；".join(problems))
 
     def _schedule_feedback(self) -> None:
         channels = {channel for _day, channel, _amount in self._lagged}
@@ -642,8 +693,9 @@ class MarketWorld:
             key = self._crowd_keys[int(gen.integers(0, len(self._crowd_keys)))]
             start, end = windows[int(gen.integers(0, len(windows)))]
             when = start + int(gen.integers(0, max(1, end - start)))
-            tilt = max(-20, min(20, self._last_return_bps // 20))
-            side = "buy" if int(gen.integers(0, 100)) < 55 + tilt else "sell"
+            # 散户整体偏反向：昨天跌了更容易买，避免群体变成动量放大器
+            tilt = max(-15, min(15, -self._last_return_bps // 30))
+            side = "buy" if int(gen.integers(0, 100)) < 50 + tilt else "sell"
             qty = self.ruleset.lot_size * int(gen.integers(1, 4))
             offset = int(gen.integers(-6, 7)) * self.ruleset.tick_size
             self.scheduler.schedule(
@@ -885,25 +937,37 @@ class MarketWorld:
         gen = self.rng.ephemeral("agent", key, "order", day.isoformat(), f"i:{index}")
         is_market = int(gen.integers(0, 10)) == 0
         qty = self.ruleset.lot_size * int(gen.integers(1, 6))
+        # 风险偏好越高，单笔仓位越大：这是波动聚集的资金面来源
+        qty *= 1 + min(4, self.risk // 55)
 
         if agent.kind == "trend":
             recent = self.closes[-5:]
-            rising = bool(recent) and mid > sum(recent) // len(recent)
-            side = Side.BUY if rising else Side.SELL
-            if self.risk > 70:
-                qty *= 2  # 波动放大时趋势资金加仓，形成顺周期反馈
+            if not recent:
+                return
+            average = sum(recent) // len(recent)
+            deviation = (mid - average) * 10_000 // max(1, average)
+            # 偏离不够大就不追，避免把每日噪声放大成强自相关
+            if abs(deviation) < 80 or int(gen.integers(0, 100)) < 50:
+                return
+            side = Side.BUY if deviation > 0 else Side.SELL
+            qty = self.ruleset.lot_size
+            if self.risk > 90:
+                qty *= 2
         elif agent.kind == "value":
             gap_bps = abs(agent.fundamental - mid) * 10_000 // max(1, mid)
-            if gap_bps < 100:
-                return  # 估值偏离不够大就不动手，避免把价格死死钉在基本面
+            if gap_bps < 60:
+                return  # 估值偏离不够大就不动手
             side = Side.BUY if agent.fundamental >= mid else Side.SELL
+            qty = self.ruleset.lot_size * min(6, 1 + gap_bps // 120)
         elif agent.kind == "vol":
-            # 波动率目标型：波动升高时减仓，形成顺周期的资金流。
-            side = Side.SELL if self.risk > 70 else Side.BUY
+            # 波动率目标型：只在风险偏好明显偏离中枢时调仓，中间地带不动手。
+            if 45 <= self.risk <= 75:
+                return
+            side = Side.SELL if self.risk > 75 else Side.BUY
             qty = self.ruleset.lot_size * max(1, 120 // max(vol_bps, 1))
         elif agent.kind == "inst":
-            # 机构配置者：慢速再平衡，压力期减持。
-            if self._day_index % 5:
+            # 机构配置者：慢速再平衡，压力期减持，且不是每次窗口都出手。
+            if self._day_index % 5 or int(gen.integers(0, 100)) < 40:
                 return
             side = Side.SELL if self.risk > 80 else Side.BUY
             qty = self.ruleset.lot_size
@@ -961,7 +1025,7 @@ class MarketWorld:
         elif agent.kind == "lev":
             # 杠杆投机者：波动升高时去杠杆卖出，与流动性收缩联动；平时顺趋势加仓。
             holdings = self.ledger.balance(agent.sec_available) + self.ledger.balance(agent.sec_pending)
-            if vol_bps > 60 and holdings > 0:
+            if self.vol_memory_bps > 90 and holdings > 0:
                 qty = self.ruleset.lot_size * 2
                 side = Side.SELL
                 price = self._round_tick(max(low, min(high, mid - mid * 30 // 10_000)))
@@ -978,11 +1042,16 @@ class MarketWorld:
             side = Side.BUY if mid > average else Side.SELL
             qty = self.ruleset.lot_size * 2
         elif agent.kind == "quant":
-            # 量化：十日动量，仓位按目标波动率缩放。
+            # 量化：十日动量，信号不够强或随机跳过时不动手，仓位按目标波动率缩放。
             window = self.closes[-10:]
-            rising = bool(window) and mid > sum(window) // len(window)
-            side = Side.BUY if rising else Side.SELL
-            qty = self.ruleset.lot_size * max(1, 150 // max(vol_bps, 1))
+            if not window or int(gen.integers(0, 100)) < 50:
+                return
+            average = sum(window) // len(window)
+            deviation = (mid - average) * 10_000 // max(1, average)
+            if abs(deviation) < 60:
+                return
+            side = Side.BUY if deviation > 0 else Side.SELL
+            qty = self.ruleset.lot_size * max(1, 120 // max(vol_bps, 1))
         else:
             side = Side.BUY if int(gen.integers(0, 2)) == 0 else Side.SELL
 
@@ -991,6 +1060,9 @@ class MarketWorld:
         spread_bps = int(gen.integers(3, 61))
         offset = max(self.ruleset.tick_size, anchor * spread_bps // 10_000)
         raw = anchor - offset if side is Side.BUY else anchor + offset
+        if int(gen.integers(0, 100)) < 35:
+            # 一部分订单直接吃盘口，避免整日没有成交、价格序列被零收益卡住
+            raw = anchor + (self.ruleset.tick_size if side is Side.BUY else -self.ruleset.tick_size)
         price = self._round_tick(max(low, min(high, raw)))
         protection = (
             self._round_tick(max(low, min(high, anchor + anchor * 200 // 10_000)))
@@ -1353,12 +1425,17 @@ class MarketWorld:
         sell_fee = new_sell_fee - sell_order.fee_paid
         sell_order.fee_paid = new_sell_fee
         tax = self.ruleset.fees.sell_tax(amount)
+        # 极端低价成交时，最低佣金加税可能超过成交额；费用封顶在成交额内，
+        # 否则卖方会被扣成负现金，破坏账本不变量。
+        if sell_fee + tax > amount:
+            tax = min(tax, amount)
+            sell_fee = min(sell_fee, amount - tax)
 
         buy_order.cash_frozen -= amount + buy_fee
-        postings = [
-            (buyer.cash_frozen, -(amount + buy_fee)),
-            (seller.cash_available, amount - sell_fee - tax),
-        ]
+        proceeds = amount - sell_fee - tax
+        postings = [(buyer.cash_frozen, -(amount + buy_fee))]
+        if proceeds:
+            postings.append((seller.cash_available, proceeds))
         fee_total = buy_fee + sell_fee + tax
         if fee_total:
             postings.append((self._fees, fee_total))
@@ -1512,6 +1589,8 @@ class MarketWorld:
             "gold_price": self.gold.price_cents,
             "interventions": self.intervention_count,
             "adjust_events": list(self.adjust_events),
+            "vol_memory_bps": self.vol_memory_bps,
+            "sfc_money": self.sfc.money_created - self.sfc.money_destroyed,
             "news_count": len(self.news),
             "rng": self.rng.light_state(),
         }
