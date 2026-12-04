@@ -34,7 +34,8 @@ def excess_kurtosis(values: list[float]) -> float:
     mu = mean(values)
     m2 = sum((v - mu) ** 2 for v in values) / n
     m4 = sum((v - mu) ** 4 for v in values) / n
-    if m2 == 0:
+    # 浮点累加会让常数序列出现 1e-36 级别的“伪方差”，按相对尺度视为零。
+    if m2 <= (max(abs(mu), 1e-12) * 1e-9) ** 2:
         return 0.0
     return m4 / (m2 * m2) - 3.0
 
@@ -44,7 +45,7 @@ def autocorrelation(values: list[float], lag: int) -> float:
         return 0.0
     mu = mean(values)
     denom = sum((v - mu) ** 2 for v in values)
-    if denom == 0:
+    if denom <= (max(abs(mu), 1e-12) * 1e-9) ** 2 * len(values):
         return 0.0
     numer = sum((values[i] - mu) * (values[i + lag] - mu) for i in range(len(values) - lag))
     return numer / denom
