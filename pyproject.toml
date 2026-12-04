@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gfms"
+version = "0.1.0"
+description = "GFMS 全球金融市场模拟器 —— 离线可复现的混沌经济实验室"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2.0", "tzdata>=2024.1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "hypothesis>=6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+gfms = ["server/static/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+markers = [
+    "nightly: 夜间长跑测试，默认跳过（用 --run-nightly 启用）",
+]

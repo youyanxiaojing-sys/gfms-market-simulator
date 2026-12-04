@@ -1,0 +1,229 @@
+{
+  "engine_version": "0.1.0",
+  "ruleset": "CN",
+  "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "days": 250,
+  "scenarios": [
+    "baseline",
+    "rate_hike",
+    "no_events"
+  ],
+  "runs": [
+    {
+      "scenario": "baseline",
+      "seed": 1,
+      "config": {},
+      "final_price": 9917.0,
+      "return_bps": -114.0,
+      "volatility_bps": 34.0,
+      "trades": 533.0,
+      "digest_head": "3a08b819de31e13daa6f4a6a3489583133c55a2508918ea16c72712f0d037e2e"
+    },
+    {
+      "scenario": "baseline",
+      "seed": 2,
+      "config": {},
+      "final_price": 9000.0,
+      "return_bps": -1000.0,
+      "volatility_bps": 57.0,
+      "trades": 425.0,
+      "digest_head": "7698f26f8d576752dc61489f4377de56a09895e9a2a2073da858c89529be5f30"
+    },
+    {
+      "scenario": "baseline",
+      "seed": 3,
+      "config": {},
+      "final_price": 8558.0,
+      "return_bps": -1416.0,
+      "volatility_bps": 18.0,
+      "trades": 186.0,
+      "digest_head": "85f4f998f37c74373fcd22cc12b7f728b177f2568fd12474b0758fdd07742569"
+    },
+    {
+      "scenario": "baseline",
+      "seed": 4,
+      "config": {},
+      "final_price": 6592.0,
+      "return_bps": -3408.0,
+      "volatility_bps": 50.0,
+      "trades": 475.0,
+      "digest_head": "89eda453aae3bf55432dab469ac448190baf10c37c921980632126beab2f0334"
+    },
+    {
+      "scenario": "baseline",
+      "seed": 5,
+      "config": {},
+      "final_price": 7989.0,
+      "return_bps": -2011.0,
+      "volatility_bps": 17.0,
+      "trades": 147.0,
+      "digest_head": "ec43d0c76edcdfca40639ee06ef9149c74e88048e575cc44dd1ff9c540d64124"
+    },
+    {
+      "scenario": "rate_hike",
+      "seed": 1,
+      "config": {
+        "policy_rate_bps": 800
+      },
+      "final_price": 9602.0,
+      "return_bps": -407.0,
+      "volatility_bps": 34.0,
+      "trades": 535.0,
+      "digest_head": "71e25bfb2fe5729043b8dc641f2ac1e1382df7691c8465b96d198eb830399644"
+    },
+    {
+      "scenario": "rate_hike",
+      "seed": 2,
+      "config": {
+        "policy_rate_bps": 800
+      },
+      "final_price": 8803.0,
+      "return_bps": -1197.0,
+      "volatility_bps": 65.0,
+      "trades": 413.0,
+      "digest_head": "085eaba98363d78590983279e602403c4d8f762e1760a22d325add9920667348"
+    },
+    {
+      "scenario": "rate_hike",
+      "seed": 3,
+      "config": {
+        "policy_rate_bps": 800
+      },
+      "final_price": 8242.0,
+      "return_bps": -1715.0,
+      "volatility_bps": 19.0,
+      "trades": 193.0,
+      "digest_head": "dd7f45af3629d8bf2d8d6c4473a557bae0e2bc69583ff9946dbc9d71ba3c05c7"
+    },
+    {
+      "scenario": "rate_hike",
+      "seed": 4,
+      "config": {
+        "policy_rate_bps": 800
+      },
+      "final_price": 6596.0,
+      "return_bps": -3404.0,
+      "volatility_bps": 50.0,
+      "trades": 478.0,
+      "digest_head": "da20c69d1e1f0d28d04f9b6229a41eaaffdf94fa24246db16702d0fafd6896fd"
+    },
+    {
+      "scenario": "rate_hike",
+      "seed": 5,
+      "config": {
+        "policy_rate_bps": 800
+      },
+      "final_price": 7755.0,
+      "return_bps": -2245.0,
+      "volatility_bps": 18.0,
+      "trades": 150.0,
+      "digest_head": "3699564dab607b0a1604deaa86ac6ee842f88e139f9aaf8c0159dea9593e5f29"
+    },
+    {
+      "scenario": "no_events",
+      "seed": 1,
+      "config": {
+        "disabled_prototypes": [
+          "supply_shock",
+          "demand_boom",
+          "policy_tightening"
+        ]
+      },
+      "final_price": 9917.0,
+      "return_bps": -114.0,
+      "volatility_bps": 34.0,
+      "trades": 533.0,
+      "digest_head": "3a08b819de31e13daa6f4a6a3489583133c55a2508918ea16c72712f0d037e2e"
+    },
+    {
+      "scenario": "no_events",
+      "seed": 2,
+      "config": {
+        "disabled_prototypes": [
+          "supply_shock",
+          "demand_boom",
+          "policy_tightening"
+        ]
+      },
+      "final_price": 8937.0,
+      "return_bps": -1063.0,
+      "volatility_bps": 53.0,
+      "trades": 416.0,
+      "digest_head": "d44d04d3ef8901fed986cad2562472605b3a809e07915a8689a51da4286d8bc5"
+    },
+    {
+      "scenario": "no_events",
+      "seed": 3,
+      "config": {
+        "disabled_prototypes": [
+          "supply_shock",
+          "demand_boom",
+          "policy_tightening"
+        ]
+      },
+      "final_price": 8773.0,
+      "return_bps": -1200.0,
+      "volatility_bps": 17.0,
+      "trades": 178.0,
+      "digest_head": "62f7b77897d9af1476db23f62367321f082d1e5c6e5d8738a342690d7ac0d5e9"
+    },
+    {
+      "scenario": "no_events",
+      "seed": 4,
+      "config": {
+        "disabled_prototypes": [
+          "supply_shock",
+          "demand_boom",
+          "policy_tightening"
+        ]
+      },
+      "final_price": 6592.0,
+      "return_bps": -3408.0,
+      "volatility_bps": 50.0,
+      "trades": 475.0,
+      "digest_head": "3928a62e35acc99beb844a4e8c6abdc1913341ced969d8e6000159cbf576e6a8"
+    },
+    {
+      "scenario": "no_events",
+      "seed": 5,
+      "config": {
+        "disabled_prototypes": [
+          "supply_shock",
+          "demand_boom",
+          "policy_tightening"
+        ]
+      },
+      "final_price": 8312.0,
+      "return_bps": -1688.0,
+      "volatility_bps": 16.0,
+      "trades": 143.0,
+      "digest_head": "f36da485e02b233b6e2d6bdb88a1feb1c8b203b4580d2a6bcba0a319e4bcabe6"
+    }
+  ],
+  "summary": {
+    "baseline": {
+      "return_bps": -1589.8,
+      "volatility_bps": 35.2,
+      "trades": 353.2,
+      "final_price": 8411.2
+    },
+    "rate_hike": {
+      "return_bps": -1793.6,
+      "volatility_bps": 37.2,
+      "trades": 353.8,
+      "final_price": 8199.6
+    },
+    "no_events": {
+      "return_bps": -1494.6,
+      "volatility_bps": 34.0,
+      "trades": 349.0,
+      "final_price": 8506.2
+    }
+  }
+}

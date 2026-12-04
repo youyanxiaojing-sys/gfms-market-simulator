@@ -1,0 +1,1361 @@
+"""阶段一市场世界：规则集 + 交易日历 + 费用税 + T+1。
+
+它是阶段零 `World` 的升级路线：同一条链路（信念 -> 冻结 -> 订单 -> 撮合 -> 结算 -> 摘要），
+但价格要过规则集校验，成交要过费用与税，买入的证券按制度进入 T+1 待交收账户。
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from datetime import date
+
+from gfms.core.bonds import BondModel
+from gfms.content.prototypes import SUPPLEMENTARY_PROTOTYPES
+from gfms.core.gold import GoldModel
+from gfms.core.macro import MacroBook, clamp
+from gfms.core.calendar import SessionSpec, TradingCalendar
+from gfms.core.clock import Clock
+from gfms.core.digest import DigestChain, encode_canonical, state_digest
+from gfms.core.earnings import make_report
+from gfms.core.errors import GFMSError
+from gfms.core.events import EventPrototype, EventWorld
+from gfms.core.graph import Edge, InfluenceGraph
+from gfms.core.news import Disclosure, SourceType, default_source, disclose
+from gfms.core.ledger import AccountType, Ledger
+from gfms.core.matching import (
+    Accepted,
+    Cancelled,
+    OrderBook,
+    OrderRequest,
+    RejectReason,
+    Rejected,
+    Side,
+    Trade,
+)
+from gfms.core.rng import StreamRegistry
+from gfms.core.ruleset import Ruleset
+from gfms.core.scheduler import Phase, Scheduler
+
+FUNDAMENTAL_INITIAL = 10_000
+
+EVENT_PROTOTYPES = (
+    EventPrototype("supply_shock", "supply", 2, 400,
+                   duration_days=(2, 5), effect_bps=(-120, -30), conflicts=("supply",),
+                   text_key="supply_shock"),
+    EventPrototype("demand_boom", "demand", 2, 300,
+                   duration_days=(2, 4), effect_bps=(30, 100), conflicts=("demand",),
+                   text_key="demand_boom"),
+    EventPrototype("policy_tightening", "policy", 3, 150,
+                   duration_days=(3, 7), effect_bps=(-200, -60), conflicts=("policy",),
+                   text_key="policy_tightening"),
+    EventPrototype("energy_spike", "supply", 2, 260,
+                   seasonal=(140, 130, 110, 100, 90, 80, 80, 90, 100, 110, 130, 140),
+                   duration_days=(2, 6), effect_bps=(-150, -40), conflicts=("energy",),
+                   text_key="energy_spike"),
+    EventPrototype("demand_slump", "demand", 2, 220,
+                   duration_days=(3, 8), effect_bps=(-180, -50), conflicts=("demand",),
+                   text_key="demand_slump"),
+    EventPrototype("tech_breakthrough", "supply", 2, 120,
+                   duration_days=(5, 12), effect_bps=(40, 140), conflicts=("tech",),
+                   text_key="tech_breakthrough"),
+    EventPrototype("regulatory_probe", "policy", 3, 90,
+                   duration_days=(4, 10), effect_bps=(-160, -40), conflicts=("policy",),
+                   text_key="regulatory_probe"),
+    EventPrototype("labor_strike", "supply", 2, 140,
+                   duration_days=(1, 4), effect_bps=(-120, -30), conflicts=("labor",),
+                   text_key="labor_strike"),
+    EventPrototype("export_boom", "demand", 2, 150,
+                   duration_days=(4, 10), effect_bps=(50, 160), conflicts=("demand",),
+                   text_key="export_boom"),
+    EventPrototype("commodity_crash", "supply", 2, 180,
+                   duration_days=(2, 6), effect_bps=(30, 120), conflicts=("energy",),
+                   text_key="commodity_crash"),
+)
+
+MICRO_PROTOTYPES = (
+    EventPrototype("supply_noise", "supply", 1, 1_500,
+                   duration_days=(1, 2), effect_bps=(-12, -4), conflicts=(),
+                   text_key="supply_noise"),
+    EventPrototype("demand_blip", "demand", 1, 1_200,
+                   duration_days=(1, 2), effect_bps=(4, 12), conflicts=(),
+                   text_key="demand_blip"),
+)
+
+EXTRA_PROTOTYPES = (
+    EventPrototype("grid_outage", "supply", 2, 60,
+                   duration_days=(1, 3), effect_bps=(-90, -20), conflicts=("energy",),
+                   text_key="grid_outage"),
+    EventPrototype("subsidy_program", "policy", 3, 45,
+                   duration_days=(10, 25), effect_bps=(40, 120), conflicts=("policy",),
+                   text_key="subsidy_program"),
+    EventPrototype("currency_stress", "policy", 3, 40,
+                   duration_days=(3, 9), effect_bps=(-180, -60), conflicts=("currency",),
+                   text_key="currency_stress"),
+    EventPrototype("lawsuit", "company", 2, 50,
+                   duration_days=(6, 18), effect_bps=(-160, -40), conflicts=("legal",),
+                   text_key="lawsuit", scope="company"),
+    EventPrototype("merger_talks", "company", 2, 35,
+                   duration_days=(5, 15), effect_bps=(50, 150), conflicts=("deal",),
+                   text_key="merger_talks", scope="company"),
+)
+
+REGION_PROTOTYPES = (
+    EventPrototype("port_closure", "region", 3, 100,
+                   duration_days=(3, 10), effect_bps=(-300, -100), conflicts=("port",),
+                   text_key="port_closure", scope="region"),
+    EventPrototype("regional_flood", "region", 3, 60,
+                   seasonal=(30, 30, 60, 100, 140, 180, 200, 180, 120, 60, 40, 30),
+                   duration_days=(3, 8), effect_bps=(-250, -80), conflicts=("weather",),
+                   text_key="regional_flood", scope="region"),
+)
+
+INDUSTRY_PROTOTYPES = (
+    EventPrototype("sector_boom", "industry", 2, 90,
+                   duration_days=(5, 12), effect_bps=(60, 180), conflicts=("sector",),
+                   text_key="sector_boom", scope="industry"),
+    EventPrototype("sector_crackdown", "industry", 3, 70,
+                   duration_days=(4, 12), effect_bps=(-220, -70), conflicts=("sector",),
+                   text_key="sector_crackdown", scope="industry"),
+)
+
+COMPANY_PROTOTYPES = (
+    EventPrototype("factory_fire", "company", 2, 120,
+                   duration_days=(5, 15), effect_bps=(-250, -80), conflicts=("plant",),
+                   text_key="factory_fire", scope="company"),
+    EventPrototype("product_recall", "company", 2, 90,
+                   duration_days=(4, 10), effect_bps=(-200, -60), conflicts=("recall",),
+                   text_key="product_recall", scope="company"),
+    EventPrototype("plant_expansion", "company", 2, 70,
+                   duration_days=(8, 20), effect_bps=(60, 180), conflicts=("plant",),
+                   text_key="plant_expansion", scope="company"),
+)
+
+
+@dataclass(slots=True)
+class MarketAgent:
+    key: str
+    kind: str
+    cash_available: int
+    cash_frozen: int
+    sec_available: int
+    sec_frozen: int
+    sec_pending: int
+    fundamental: int
+    initial_shares: int = 0
+    loan: int = 0
+    short: int = 0
+    bond: int = 0
+    gold: int = 0
+    attention: int = 3
+
+
+@dataclass(slots=True)
+class FrozenOrder:
+    order_id: int
+    agent: str
+    side: Side
+    remaining_qty: int
+    cash_frozen: int
+    filled_amount: int = 0
+    fee_paid: int = 0
+
+
+class MarketWorld:
+    """一个市场、一只股票，按给定规则集与日历运行。"""
+
+    def __init__(
+        self,
+        master_seed: int,
+        *,
+        ruleset: Ruleset,
+        calendar: TradingCalendar,
+        start_date: date,
+        stock: str = "GFX",
+        agent_count: int = 12,
+        shares_per_agent: int = 20_000,
+        cash_per_agent: int = 200_000_000,
+        total_shares: int = 1_000_000,
+        exclude_from_auto: tuple[str, ...] = (),
+        agent_kinds: tuple[str, ...] | None = None,
+        kinds_pool: tuple[str, ...] | None = None,
+        extra_lev: int = 2,
+        extra_alloc: int = 1,
+        ledger=None,
+        cash_accounts: dict[str, int] | None = None,
+        genesis_cash: bool = True,
+        disabled_prototypes: tuple[str, ...] = (),
+        company_events: bool = False,
+        opening_auction: bool = False,
+    ) -> None:
+        self.seed = int(master_seed)
+        self.ruleset = ruleset
+        self.calendar = calendar
+        self.start_date = start_date
+        self.stock = stock
+        self.clock = Clock(0)
+        self.rng = StreamRegistry(self.seed)
+        self.ledger = ledger if ledger is not None else Ledger()
+        # 本世界的过账链：共享账本里各世界交错过账，全局哈希链的顺序属于容器细节，
+        # 不能进入单世界摘要，否则分段推进与整日推进的摘要会假分叉。
+        self._posting_head = "0" * 64
+        self._last_posting_txn_id = 0
+        # 本世界自己的过账累计。共享现金账户的实时余额里混着别的世界当天尚未走完的过账，
+        # 分段推进时取证时刻不同会得到不同余额，因此摘要只认本世界的过账净额。
+        self._own_balances: dict[int, int] = {}
+        self.book = OrderBook()
+        self.scheduler = Scheduler()
+        self.chain = DigestChain()
+        self.disabled_prototypes = frozenset(disabled_prototypes)
+        self.opening_auction = opening_auction
+        self._day_state: dict | None = None
+        # 管理端可调旋钮：风险偏移、维持保证金加成、事件频率、做市商价差
+        self.risk_bias = 0
+        self.maintenance_bonus = 0
+        self.event_rate_pct = 100
+        self.mm_spread_pct = 100
+        self.events = EventWorld()
+        self.graph = InfluenceGraph()
+        self.graph.add(Edge("event", "market", 1, 100, lag_days=1, max_abs_bps=200))
+        prototypes = (
+            EVENT_PROTOTYPES
+            + MICRO_PROTOTYPES
+            + EXTRA_PROTOTYPES
+            + REGION_PROTOTYPES
+            + INDUSTRY_PROTOTYPES
+            + (COMPANY_PROTOTYPES if company_events else ())
+            + SUPPLEMENTARY_PROTOTYPES
+        )
+        for prototype in prototypes:
+            self.events.register(prototype)
+        self.news: list[Disclosure] = []
+        self.causal_log: list[dict] = []
+        self.event_history: list[dict] = []
+        self.rumor_sentiment_bps = 0
+        self.trades: list[Trade] = []
+        self.closes: list[int] = []
+        self.risk = 30  # 潜在风险偏好，整数，按日自回归进化
+        self._frozen: dict[int, FrozenOrder] = {}
+        self._frozen_by_client: dict[str, int] = {}
+        self._agents: dict[str, MarketAgent] = {}
+        self._exclude_from_auto = frozenset(exclude_from_auto)
+        self._day_index = 0
+        self.halted = False
+        self._last_return_bps = 0
+        self.exogenous_drift_bps = 0
+        self.bond = BondModel()
+        self.gold = GoldModel()
+        self.macro = MacroBook()
+        self.earnings: list = []
+        self._last_actual_bps = 300
+        self._earnings_drift_bps = 0
+        self.delisted = False
+        self._sub_price_days = 0
+
+        sec_unit = f"SEC:{stock}"
+        self._issuer = self.ledger.create_account("issuer", AccountType.EQUITY, sec_unit, "发行在外股份", True)
+        self._treasury = self.ledger.create_account("treasury", AccountType.ASSET, sec_unit, "未发行库存股", True)
+        self._central = self.ledger.create_account("world:central", AccountType.EQUITY, ruleset.currency, "货币发行", True)
+        self._fees = self.ledger.create_account("exchange:fees", AccountType.ASSET, ruleset.currency, "费用与税")
+        self._fx_clear = self.ledger.create_account(
+            "world:fx_clearing", AccountType.CLEARING, ruleset.currency, "跨市场换汇清算", True
+        )
+        self._bond_unit = f"BOND:{stock}"
+        self._bond_issuer = self.ledger.create_account(
+            "issuer:bond", AccountType.LIABILITY, self._bond_unit, "债券发行", True
+        )
+        self._gold_unit = f"GOLD:{stock}"
+        self._gold_issuer = self.ledger.create_account(
+            "issuer:gold", AccountType.LIABILITY, self._gold_unit, "黄金存量", True
+        )
+        self._company_cash = self.ledger.create_account("company:cash", AccountType.ASSET, ruleset.currency, "公司现金")
+
+        self._post(
+            "issuance",
+            [(self._issuer, -int(total_shares)), (self._treasury, int(total_shares))],
+            sim_ms=0,
+            cause="创世：股份发行",
+            idempotency_key="genesis:issuance",
+        )
+        kinds = agent_kinds or kinds_pool or ("noise", "trend", "value", "mm", "vol", "inst", "quant")
+        self._post(
+            "genesis:company",
+            [(self._central, -500_000_000), (self._company_cash, 500_000_000)],
+            sim_ms=0,
+            cause="创世：公司现金",
+            idempotency_key="genesis:company",
+        )
+        for index in range(int(agent_count) + int(extra_lev) + int(extra_alloc)):
+            key = f"agent:{index:03d}"
+            if index >= int(agent_count) + int(extra_lev):
+                kind = "alloc"  # 额外加入的资产配置者，不挤占原有七形态的配比
+            elif index >= int(agent_count):
+                kind = "lev"  # 额外加入的杠杆代理，不挤占原有七形态的配比
+            elif agent_kinds:
+                kind = kinds[index % len(kinds)]
+            else:
+                kind = kinds[int(self.rng.ephemeral("genesis", "kind", key).integers(0, len(kinds)))]
+            agent = MarketAgent(
+                key=key,
+                kind=kind,
+                cash_available=(
+                    cash_accounts[key]
+                    if cash_accounts and key in cash_accounts
+                    else self.ledger.create_account(key, AccountType.ASSET, ruleset.currency, "可用资金")
+                ),
+                cash_frozen=self.ledger.create_account(key, AccountType.ASSET, ruleset.currency, "冻结资金"),
+                sec_available=self.ledger.create_account(key, AccountType.ASSET, sec_unit, "可用证券"),
+                sec_frozen=self.ledger.create_account(key, AccountType.ASSET, sec_unit, "冻结证券"),
+                sec_pending=self.ledger.create_account(key, AccountType.ASSET, sec_unit, "T+1 待交收"),
+                fundamental=FUNDAMENTAL_INITIAL,
+                initial_shares=int(shares_per_agent),
+                bond=self.ledger.create_account(key, AccountType.ASSET, self._bond_unit, "债券持有"),
+                gold=self.ledger.create_account(key, AccountType.ASSET, self._gold_unit, "黄金持有"),
+                attention=2 + int(self.rng.ephemeral("genesis", "attention", key).integers(0, 4)),
+                loan=self.ledger.create_account(key, AccountType.LIABILITY, ruleset.currency, "保证金贷款", True)
+                if kind == "lev"
+                else 0,
+                short=self.ledger.create_account(key, AccountType.LIABILITY, sec_unit, "融券负债", True)
+                if kind == "lev"
+                else 0,
+            )
+            self._agents[key] = agent
+            if genesis_cash:
+                self._post(
+                    "genesis:cash",
+                    [(self._central, -int(cash_per_agent)), (agent.cash_available, int(cash_per_agent))],
+                    sim_ms=0,
+                    cause="创世：初始资金",
+                    idempotency_key=f"genesis:cash:{key}",
+                )
+            self._post(
+                "genesis:securities",
+                [(self._treasury, -int(shares_per_agent)), (agent.sec_available, int(shares_per_agent))],
+                sim_ms=0,
+                cause="创世：初始持股",
+                idempotency_key=f"genesis:sec:{key}",
+            )
+        self.ledger.assert_invariants()
+
+    # ---------- 查询 ----------
+
+    def agent_keys(self) -> tuple[str, ...]:
+        return tuple(sorted(self._agents))
+
+    def agents(self) -> tuple[MarketAgent, ...]:
+        return tuple(self._agents[key] for key in sorted(self._agents))
+
+    def agent(self, key: str) -> MarketAgent:
+        return self._agents[key]
+
+    def currency_total(self) -> int:
+        return self.ledger.unit_totals()[self.ruleset.currency]
+
+    def security_total(self) -> int:
+        return self.ledger.unit_totals()[f"SEC:{self.stock}"]
+
+    def fee_balance(self) -> int:
+        return self.ledger.balance(self._fees)
+
+    def summary(self) -> dict[str, object]:
+        prices = [t.price for t in self.trades]
+        return {
+            "seed": self.seed,
+            "ruleset": self.ruleset.key,
+            "trades": len(self.trades),
+            "volume": sum(t.qty for t in self.trades),
+            "last_price": prices[-1] if prices else None,
+            "digest_head": self.chain.head,
+            "fees": self.fee_balance(),
+        }
+
+    # ---------- 运行 ----------
+
+    def trading_dates(self, count: int) -> list[date]:
+        return self.calendar.trading_days(self.start_date, count)
+
+    def run_days(self, count: int) -> list[str]:
+        digests: list[str] = []
+        for day in self.trading_dates(count):
+            digests.append(self.run_day(day))
+        return digests
+
+    def _begin_day(self, day: date):
+        self._unlock_pending(day)
+        risk_gen = self.rng.ephemeral("world", "risk", day.isoformat())
+        fear = max(-25, min(25, -self._last_return_bps // 20))
+        self.risk = max(5, min(200, self.risk + self.risk_bias + (50 - self.risk) // 5 + fear + int(risk_gen.integers(-10, 11))))
+
+        macro_shock = clamp((self.risk - 50) // 2 - self._last_return_bps // 10, -200, 200)
+        self.macro.state.step(macro_shock)
+        if self._day_index and self._day_index % 60 == 0:
+            gen = self.rng.ephemeral("earnings", day.isoformat())
+            noise = int(gen.integers(-150, 151))
+            report = make_report(len(self.earnings) + 1, self._last_actual_bps, noise, 10)
+            self.earnings.append(report)
+            self._last_actual_bps = report.actual_bps
+            self._earnings_drift_bps = max(-80, min(80, report.surprise_bps // 4))
+            self.news.append(
+                Disclosure(
+                    event_id=-(len(self.news) + 1),
+                    publish_day=self._day_index,
+                    source=SourceType.INDUSTRY,
+                    credibility_bps=7_000,
+                    text="季度财报：" + report.headline(),
+                    true_effect_bps=report.surprise_bps,
+                )
+            )
+        # 三十项公布指标按各自日历发布；只有主指标进入新闻，其余进公布库。
+        for spec in self.macro.due(self._day_index):
+            gate = self.rng.ephemeral("macro", "publish", spec.key, day.isoformat())
+            noise = int(gate.integers(-spec.noise_bps, spec.noise_bps + 1))
+            publish_day, value, _version = self.macro.publish(spec.key, self._day_index, noise)
+            if spec.key not in self.macro.MAJOR:
+                continue
+            self.news.append(
+                Disclosure(
+                    event_id=-(len(self.news) + 1),
+                    publish_day=publish_day,
+                    source=SourceType.OFFICIAL,
+                    credibility_bps=9_500,
+                    text=f"{spec.label}公布 {value / 100:.2f}%",
+                    true_effect_bps=self.macro.latent(spec.key),
+                )
+            )
+        self.bond.yield_bps = clamp(50 + self.macro.state.policy_rate_bps + self.risk // 10, 10, 2_000)
+        self.gold.advance(
+            self.macro.state.policy_rate_bps,
+            self.macro.state.inflation_bps,
+            self.risk,
+        )
+        self.events.advance_day()
+        if self.events.active:
+            escalate_gen = self.rng.ephemeral("event", "escalate", day.isoformat())
+            for event in self.events.active:
+                if self.risk > 110 and int(escalate_gen.integers(0, 100)) < 60:
+                    event.escalate(25)
+        spawned = [
+            event
+            for event in self.events.sample(
+                lambda key, idx: self.rng.ephemeral("event", key, str(idx)),
+                self._day_index,
+                day.month,
+                (100 + self.risk // 4) * self.event_rate_pct // 100,
+            )
+            if event.prototype_key not in self.disabled_prototypes
+        ]
+        for instance in spawned:
+            self.causal_log.append({
+                "day": self._day_index,
+                "source": instance.prototype_key,
+                "target": "market",
+                "amount": instance.effect_bps,
+            })
+            self.event_history.append({
+                "day": self._day_index,
+                "prototype": instance.prototype_key,
+                "level": self.events.prototypes[instance.prototype_key].level,
+                "effect_bps": instance.effect_bps,
+            })
+            self.graph.propagate("event", instance.effect_bps, self._day_index)
+            prototype = self.events.prototypes[instance.prototype_key]
+            lag = 1 if prototype.level >= 3 else 0
+            self.news.append(disclose(prototype, instance, default_source(prototype), self._day_index + lag))
+        drift_bps = self.events.daily_drift_bps()
+        if drift_bps:
+            self.causal_log.append({
+                "day": self._day_index,
+                "source": "active_events",
+                "target": "market",
+                "amount": drift_bps,
+            })
+        for node, amount in self.graph.pop_due(self._day_index):
+            drift_bps += amount
+            self.causal_log.append({"day": self._day_index, "source": "relation", "target": node, "amount": amount})
+        # 金融条件与劳动力市场向实体经济的传导：利率高、失业高，需求走弱。
+        macro_drift = clamp(
+            -(self.macro.state.policy_rate_bps - 300) // 20
+            - (self.macro.state.unemployment_bps - 500) // 40,
+            -30,
+            30,
+        )
+        drift_bps += macro_drift
+        drift_bps += self._earnings_drift_bps
+        self._earnings_drift_bps = self._earnings_drift_bps * 3 // 4
+        self.rumor_sentiment_bps = self.rumor_sentiment_bps * 1 // 2
+
+        if self.delisted:
+            self.clock.advance_to(self.calendar.close_ms(day))
+            digest = state_digest(self.snapshot(day))
+            self.chain.append(self._day_index, digest)
+            self._day_index += 1
+            return ("done", digest)
+        previous_close = self.book.last_price() or FUNDAMENTAL_INITIAL
+        self._maybe_corporate_actions(day, previous_close)
+        previous_close = self.book.last_price() or FUNDAMENTAL_INITIAL
+        self._enforce_margins(day, previous_close)
+        halted = any(event.effect_bps <= -150 for event in self.events.active)
+        if self._day_index and self._day_index % 60 == 0:
+            self._pay_dividend(day, 10)
+        self.halted = halted
+        if self.opening_auction and not halted:
+            self._run_opening_auction(day, previous_close)
+        band = self.ruleset.price_band(previous_close)
+        windows = self._session_windows(day)
+        open_ms = min(start for start, _ in windows)
+
+        for key in self.agent_keys():
+            if key in self._exclude_from_auto:
+                continue
+            agent = self._agents[key]
+            gate = self.rng.ephemeral("agent", key, "fundamental", day.isoformat())
+            shock_bps = int(gate.integers(-25, 26))
+            visible_event_drift = sum(
+                event.current_effect_bps()
+                for event in self.events.active
+                if self.events.prototypes[event.prototype_key].level <= agent.attention
+            )
+            network_drift = drift_bps - self.events.daily_drift_bps()
+            # 传闻：注意力越低越容易信，澄清后情绪清零
+            sentiment = self.rumor_sentiment_bps * max(0, 6 - agent.attention) // 3
+            agent.fundamental = max(
+                1,
+                agent.fundamental
+                + agent.fundamental
+                * (shock_bps + visible_event_drift + network_drift + self.exogenous_drift_bps)
+                // 10_000,
+            )
+            if halted:
+                continue
+            # 注意力随波动上升：高波动时代理更频繁地看盘下单，形成波动聚集的结构性反馈。
+            extra = 2 if self.risk > 90 else (1 if self.risk > 50 else 0)
+            for index in range(int(gate.integers(1, 4)) + extra):
+                start, end = windows[int(gate.integers(0, len(windows)))]
+                when = start + int(gate.integers(0, max(1, end - start)))
+                self.scheduler.schedule(
+                    when,
+                    Phase.ORDER,
+                    f"{key}#{index}",
+                    "agent_order",
+                    {"agent": key, "index": index, "band": band, "day": day.isoformat()},
+                )
+
+        close_ms = max(end for _, end in windows)
+        self._day_state = {
+            "day": day,
+            "close_ms": close_ms,
+            "previous_close": previous_close,
+        }
+        return close_ms
+
+    def _pump(self, until_ms: int) -> None:
+        day = self._day_state["day"]
+        while True:
+            event = self.scheduler.pop_due(until_ms)
+            if event is None:
+                break
+            self.clock.advance_to(event.time_ms)
+            if event.kind == "agent_order":
+                self._agent_order(
+                    str(event.payload["agent"]),
+                    int(event.payload["index"]),
+                    day,
+                    event.time_ms,
+                )
+
+
+    def _finalize_day(self) -> str:
+        day = self._day_state["day"]
+        previous_close = self._day_state["previous_close"]
+        close_ms = self._day_state["close_ms"]
+        self.clock.advance_to(close_ms)
+        self._close_session(close_ms)
+        self.ledger.assert_invariants()
+        self.book.check_invariants()
+        close_price = self.book.last_price() or previous_close
+        self._last_return_bps = (
+            0 if not self.closes else (close_price - self.closes[-1]) * 10_000 // max(1, self.closes[-1])
+        )
+        self.closes.append(close_price)
+
+        digest = state_digest(self.snapshot(day))
+        self.chain.append(self._day_index, digest)
+        self._day_index += 1
+        self._day_state = None
+        return digest
+
+    def run_day(self, day: date) -> str:
+        if self._day_state is None:
+            started = self._begin_day(day)
+            if isinstance(started, tuple):
+                return started[1]
+        close_ms = self._day_state["close_ms"]
+        self._pump(close_ms)
+        return self._finalize_day()
+
+    def advance_to(self, until_ms: int) -> str | None:
+        """盘中推进到指定时刻；到收盘才结算并产出摘要。"""
+        if self._day_state is None:
+            raise RuntimeError("当天尚未开始")
+        close_ms = self._day_state["close_ms"]
+        self._pump(until_ms if until_ms < close_ms else close_ms)
+        if until_ms >= close_ms:
+            return self._finalize_day()
+        return None
+
+    def place_order(
+        self,
+        agent_key: str,
+        side: Side,
+        qty: int,
+        *,
+        price: int | None,
+        protection_price: int | None = None,
+        client_order_id: str,
+        ts: int,
+        previous_close: int | None = None,
+        order_type: str = "limit",
+    ) -> list[object]:
+        """玩家与代理共用的下单入口：先校验规则，再冻结，再交给撮合。"""
+        agent = self._agents[agent_key]
+        if not self.ruleset.is_valid_quantity(qty):
+            return [Rejected(client_order_id, RejectReason.INVALID, ts)]
+        if price is None:
+            if protection_price is None or not self.ruleset.is_valid_price(protection_price):
+                return [Rejected(client_order_id, RejectReason.INVALID, ts)]
+            effective = protection_price
+        else:
+            if not self.ruleset.is_valid_price(price):
+                return [Rejected(client_order_id, RejectReason.INVALID, ts)]
+            effective = price
+
+        reference = previous_close if previous_close is not None else (self.book.last_price() or FUNDAMENTAL_INITIAL)
+        low, high = self.ruleset.price_band(reference)
+        if not low <= effective <= high:
+            return [Rejected(client_order_id, RejectReason.INVALID, ts)]
+
+        if side is Side.BUY:
+            amount = qty * effective
+            if order_type == "stop":
+                amount = amount * 105 // 100  # 触发后按市价上浮，预留缓冲
+            required = amount + self.ruleset.fees.commission(amount)
+            shortfall = required - self.ledger.balance(agent.cash_available)
+            if shortfall > 0 and not self._borrow_for(agent, shortfall, effective, qty, ts, client_order_id):
+                return [Rejected(client_order_id, RejectReason.INVALID, ts)]
+            self.ledger.transfer(
+                agent.cash_available,
+                agent.cash_frozen,
+                required,
+                kind="freeze_cash",
+                sim_ms=ts,
+                cause=f"{agent_key} 买入冻结",
+                idempotency_key=f"freeze:{self.stock}:{client_order_id}",
+            )
+            frozen_cash = required
+        else:
+            available = self.ledger.balance(agent.sec_available)
+            if available < qty:
+                shortfall = qty - available
+                if not self._borrow_shares(agent, shortfall, ts, client_order_id):
+                    return [Rejected(client_order_id, RejectReason.INVALID, ts)]
+            self.ledger.transfer(
+                agent.sec_available,
+                agent.sec_frozen,
+                qty,
+                kind="freeze_sec",
+                sim_ms=ts,
+                cause=f"{agent_key} 卖出冻结",
+                idempotency_key=f"freeze_sec:{self.stock}:{client_order_id}",
+            )
+            frozen_cash = 0
+
+        events = self.book.submit(
+            OrderRequest(client_order_id, agent_key, side, qty, price,
+                         protection_price if price is None else None, order_type),
+            ts,
+        )
+        if events and isinstance(events[0], Rejected):
+            if side is Side.BUY:
+                frozen_cash = self.ledger.balance(agent.cash_frozen)
+                if frozen_cash > 0:
+                    self.ledger.transfer(agent.cash_frozen, agent.cash_available, frozen_cash,
+                                         kind="unfreeze_reject", sim_ms=ts, cause="订单被拒解冻",
+                                         idempotency_key=f"unfreeze_reject:{client_order_id}")
+            else:
+                frozen_sec = self.ledger.balance(agent.sec_frozen)
+                if frozen_sec > 0:
+                    self.ledger.transfer(agent.sec_frozen, agent.sec_available, frozen_sec,
+                                         kind="unfreeze_reject_sec", sim_ms=ts, cause="订单被拒解冻",
+                                         idempotency_key=f"unfreeze_reject_sec:{client_order_id}")
+        for event in events:
+            if isinstance(event, Accepted):
+                carried_cash = frozen_cash
+                if event.client_order_id.endswith("#stop"):
+                    original = self._frozen_by_client.pop(event.client_order_id[:-5], None)
+                    if original is not None and original in self._frozen:
+                        carried_cash = self._frozen[original].cash_frozen
+                        del self._frozen[original]
+                self._frozen[event.order_id] = FrozenOrder(
+                    order_id=event.order_id,
+                    agent=event.account,
+                    side=event.side,
+                    remaining_qty=event.qty,
+                    cash_frozen=carried_cash,
+                )
+                self._frozen_by_client[event.client_order_id] = event.order_id
+            elif isinstance(event, Trade):
+                self._settle(event)
+            elif isinstance(event, Cancelled):
+                self._unfreeze(event.order_id, event.remaining_qty, ts)
+        return list(events)
+
+    def cancel_order(self, order_id: int, ts: int) -> list[object]:
+        events = self.book.cancel(order_id, ts)
+        for event in events:
+            if isinstance(event, Cancelled):
+                self._unfreeze(event.order_id, event.remaining_qty, ts)
+        return list(events)
+
+    # ---------- 内部 ----------
+
+    def _session_windows(self, day: date) -> list[tuple[int, int]]:
+        return list(self.calendar.session_windows(day))
+
+    def _unlock_pending(self, day: date) -> None:
+        for key in self.agent_keys():
+            agent = self._agents[key]
+            amount = self.ledger.balance(agent.sec_pending)
+            if amount > 0:
+                self.ledger.transfer(
+                    agent.sec_pending,
+                    agent.sec_available,
+                    amount,
+                    kind="t1_unlock",
+                    sim_ms=self.calendar.open_ms(day),
+                    cause=f"T+1 交收 {day.isoformat()}",
+                    idempotency_key=f"t1:{day.isoformat()}:{key}",
+                )
+
+    def _agent_order(self, key: str, index: int, day: date, ts: int, prefix: str = "") -> None:
+        agent = self._agents[key]
+        mid = self.book.last_price() or agent.fundamental
+        low, high = self.ruleset.price_band(mid)
+
+        vol_bps = self._recent_vol_bps()
+
+        if agent.kind == "mm":
+            # 库存控制型报价：价差随近期波动加宽，中间价按库存偏移，多头时整体下压。
+            spread = max(self.ruleset.tick_size, mid * (10 + min(60, (vol_bps + self.risk) // 2)) * self.mm_spread_pct // 1_000_000)
+            inventory = (
+                self.ledger.balance(agent.sec_available)
+                + self.ledger.balance(agent.sec_pending)
+                + self.ledger.balance(agent.sec_frozen)
+            )
+            base = max(1, agent.initial_shares)
+            skew_bps = max(-100, min(100, (inventory - base) * 10_000 // base))
+            center = mid * (10_000 - skew_bps) // 10_000
+            qty = self.ruleset.lot_size * 2
+            bid = self._round_tick(max(low, center - spread))
+            ask = self._round_tick(max(low, min(high, center + spread)))
+            self.place_order(key, Side.BUY, qty, price=bid, client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:b", ts=ts, previous_close=mid)
+            self.place_order(key, Side.SELL, qty, price=ask, client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:a", ts=ts, previous_close=mid)
+            return
+
+        gen = self.rng.ephemeral("agent", key, "order", day.isoformat(), f"i:{index}")
+        is_market = int(gen.integers(0, 10)) == 0
+        qty = self.ruleset.lot_size * int(gen.integers(1, 6))
+
+        if agent.kind == "trend":
+            recent = self.closes[-5:]
+            rising = bool(recent) and mid > sum(recent) // len(recent)
+            side = Side.BUY if rising else Side.SELL
+            if self.risk > 70:
+                qty *= 2  # 波动放大时趋势资金加仓，形成顺周期反馈
+        elif agent.kind == "value":
+            gap_bps = abs(agent.fundamental - mid) * 10_000 // max(1, mid)
+            if gap_bps < 100:
+                return  # 估值偏离不够大就不动手，避免把价格死死钉在基本面
+            side = Side.BUY if agent.fundamental >= mid else Side.SELL
+        elif agent.kind == "vol":
+            # 波动率目标型：波动升高时减仓，形成顺周期的资金流。
+            side = Side.SELL if self.risk > 70 else Side.BUY
+            qty = self.ruleset.lot_size * max(1, 120 // max(vol_bps, 1))
+        elif agent.kind == "inst":
+            # 机构配置者：慢速再平衡，压力期减持。
+            if self._day_index % 5:
+                return
+            side = Side.SELL if self.risk > 80 else Side.BUY
+            qty = self.ruleset.lot_size
+        elif agent.kind == "alloc":
+            # 资产配置者：按风险偏好在股票与现金之间慢速再平衡，形成跨资产的资金流。
+            if self._day_index % 10:
+                return
+            shares = (
+                self.ledger.balance(agent.sec_available)
+                + self.ledger.balance(agent.sec_pending)
+                + self.ledger.balance(agent.sec_frozen)
+            )
+            bond_qty = self.ledger.balance(agent.bond)
+            bond_value = bond_qty * self.bond.price() // 10_000
+            gold_qty = self.ledger.balance(agent.gold)
+            gold_value = gold_qty * self.gold.price_cents // 10_000
+            cash = self.ledger.balance(agent.cash_available)
+            wealth = cash + shares * mid + bond_value + gold_value
+            target_pct = 80 if self.risk < 40 else (50 if self.risk < 100 else 20)
+            bond_pct = 20 if self.risk < 40 else (35 if self.risk < 100 else 55)
+            gold_pct = 5 if self.risk < 40 else (10 if self.risk < 100 else 20)
+            target_bond_value = wealth * bond_pct // 100
+            delta_bond = target_bond_value - bond_value
+            if delta_bond > 0:
+                affordable = min(delta_bond, cash * 90 // 100)
+                qty_delta = affordable * 10_000 // max(1, self.bond.price())
+            else:
+                qty_delta = delta_bond * 10_000 // max(1, self.bond.price())
+            if qty_delta:
+                self.trade_bond(agent, qty_delta, ts, f"{prefix}{agent.key}:{day}:{index}:bond")
+            target_gold_value = wealth * gold_pct // 100
+            delta_gold = target_gold_value - gold_value
+            gold_qty_delta = delta_gold * 10_000 // max(1, self.gold.price_cents)
+            if gold_qty_delta > 0:
+                gold_cash = self.ledger.balance(agent.cash_available)
+                gold_qty_delta = min(gold_qty_delta, gold_cash * 90 * 10_000
+                                     // max(1, self.gold.price_cents))
+            if gold_qty_delta:
+                self.trade_gold(agent, gold_qty_delta, ts, f"{prefix}{agent.key}:{day}:{index}:gold")
+            target_shares = wealth * target_pct // 100 // max(1, mid)
+            delta = target_shares - shares
+            if abs(delta) < self.ruleset.lot_size:
+                return
+            qty = self.ruleset.lot_size * min(5, max(1, abs(delta) // self.ruleset.lot_size))
+            if delta > 0:
+                side = Side.BUY
+                price = self._round_tick(min(high, mid + mid * 30 // 10_000))
+            else:
+                side = Side.SELL
+                price = self._round_tick(max(low, mid - mid * 30 // 10_000))
+            self.place_order(agent.key, side, qty, price=price,
+                             client_order_id=f"{prefix}{agent.key}:{day.isoformat()}:{index}:alloc",
+                             ts=ts, previous_close=mid)
+            return
+        elif agent.kind == "lev":
+            # 杠杆投机者：波动升高时去杠杆卖出，与流动性收缩联动；平时顺趋势加仓。
+            holdings = self.ledger.balance(agent.sec_available) + self.ledger.balance(agent.sec_pending)
+            if vol_bps > 60 and holdings > 0:
+                qty = self.ruleset.lot_size * 2
+                side = Side.SELL
+                price = self._round_tick(max(low, min(high, mid - mid * 30 // 10_000)))
+                self.place_order(agent.key, side, qty, price=price,
+                                 client_order_id=f"{prefix}{agent.key}:{day.isoformat()}:{index}:delev",
+                                 ts=ts, previous_close=mid)
+                return
+            recent = self.closes[-5:]
+            if not recent:
+                return
+            average = sum(recent) // len(recent)
+            if abs(mid - average) * 10_000 < average * 800:
+                return
+            side = Side.BUY if mid > average else Side.SELL
+            qty = self.ruleset.lot_size * 2
+        elif agent.kind == "quant":
+            # 量化：十日动量，仓位按目标波动率缩放。
+            window = self.closes[-10:]
+            rising = bool(window) and mid > sum(window) // len(window)
+            side = Side.BUY if rising else Side.SELL
+            qty = self.ruleset.lot_size * max(1, 150 // max(vol_bps, 1))
+        else:
+            side = Side.BUY if int(gen.integers(0, 2)) == 0 else Side.SELL
+
+        # 只有价值型锚在基本面上，其余形态锚在当前市价，避免把价格系统性地拉回基本面。
+        anchor = agent.fundamental if agent.kind == "value" else mid
+        spread_bps = int(gen.integers(3, 61))
+        offset = max(self.ruleset.tick_size, anchor * spread_bps // 10_000)
+        raw = anchor - offset if side is Side.BUY else anchor + offset
+        price = self._round_tick(max(low, min(high, raw)))
+        protection = (
+            self._round_tick(max(low, min(high, anchor + anchor * 200 // 10_000)))
+            if side is Side.BUY
+            else self._round_tick(max(low, min(high, anchor - anchor * 200 // 10_000)))
+        )
+        self.place_order(
+            key,
+            side,
+            qty,
+            price=None if is_market else price,
+            protection_price=protection if is_market else None,
+            client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}",
+            ts=ts,
+            previous_close=mid,
+        )
+
+    def _borrow_for(self, agent: MarketAgent, shortfall: int, price: int, qty: int, ts: int, key: str) -> bool:
+        if not agent.loan:
+            return False
+        loan_balance = -self.ledger.balance(agent.loan)
+        shares = (
+            self.ledger.balance(agent.sec_available)
+            + self.ledger.balance(agent.sec_pending)
+            + self.ledger.balance(agent.sec_frozen)
+            + qty
+        )
+        position = shares * price
+        cap = max(0, agent.initial_shares * FUNDAMENTAL_INITIAL // 2)
+        if loan_balance + shortfall > min(position * 70 // 100, cap):
+            return False
+        self._post(
+            "borrow",
+            [(agent.loan, -shortfall), (agent.cash_available, shortfall)],
+            sim_ms=ts,
+            cause=f"{agent.key} 保证金贷款",
+            idempotency_key=f"borrow:{self.stock}:{key}",
+        )
+        return True
+
+    def _borrow_shares(self, agent: MarketAgent, qty: int, ts: int, key: str) -> bool:
+        if not agent.short:
+            return False
+        borrowed = -self.ledger.balance(agent.short)
+        if borrowed + qty > agent.initial_shares:
+            return False
+        self._post(
+            "borrow_shares",
+            [(agent.short, -qty), (agent.sec_available, qty)],
+            sim_ms=ts,
+            cause=f"{agent.key} 融券",
+            idempotency_key=f"short:{self.stock}:{key}",
+        )
+        return True
+
+    def _enforce_margins(self, day: date, mid: int) -> None:
+        ts = self.calendar.open_ms(day)
+        for agent in self.agents():
+            if not agent.loan:
+                continue
+            shares = self.ledger.balance(agent.sec_available) + self.ledger.balance(agent.sec_pending)
+            position = shares * mid
+            loan = -self.ledger.balance(agent.loan)
+            equity = self.ledger.balance(agent.cash_available) + position - loan
+            # 下跌之后提高维持比例，逼出更多强平，让坏消息放大成更高的未来波动。
+            maintenance = 20 + self.maintenance_bonus + self.risk // 5 + (20 if self._last_return_bps < -150 else 0)
+            if position > 0 and equity * 100 < position * maintenance:
+                qty = max(self.ruleset.lot_size, shares // 4 // self.ruleset.lot_size * self.ruleset.lot_size)
+                self.place_order(
+                    agent.key,
+                    Side.SELL,
+                    qty,
+                    price=max(1, self._round_tick(mid - mid * 30 // 10_000)),
+                    client_order_id=f"margin:{day.isoformat()}:{agent.key}",
+                    ts=ts,
+                    previous_close=mid,
+                )
+
+    def _maybe_corporate_actions(self, day: date, price: int) -> None:
+        # 拆股：价格过高时按二比一拆分，持仓翻倍、参考价减半，撤掉全部挂单。
+        if price >= 50_000:
+            for order in self.book.open_orders():
+                self.cancel_order(order.order_id, self.calendar.open_ms(day))
+            for agent in self.agents():
+                for account, tag in ((agent.sec_available, "a"), (agent.sec_pending, "p"), (agent.sec_frozen, "f")):
+                    shares = self.ledger.balance(account)
+                    if shares > 0:
+                        self._post(
+                            "split",
+                            [(account, shares), (self._issuer, -shares)],
+                            sim_ms=self.calendar.open_ms(day),
+                            cause=f"{agent.key} 拆股",
+                            idempotency_key=f"split:{day.isoformat()}:{agent.key}:{tag}",
+                        )
+            self.book.apply_corporate_action_price(price // 2)
+            self.news.append(
+                Disclosure(
+                    event_id=-(len(self.news) + 1),
+                    publish_day=self._day_index,
+                    source=SourceType.OFFICIAL,
+                    credibility_bps=9_500,
+                    text="公司宣布二比一拆股，持仓翻倍、参考价减半",
+                    true_effect_bps=price // 2,
+                )
+            )
+        # 退市：连续二十个交易日收盘价低于五元。
+        if price < 500:
+            self._sub_price_days += 1
+        else:
+            self._sub_price_days = 0
+        if self._sub_price_days >= 20 and not self.delisted:
+            self.delisted = True
+            for order in self.book.open_orders():
+                self.cancel_order(order.order_id, self.calendar.open_ms(day))
+            self.news.append(
+                Disclosure(
+                    event_id=-(len(self.news) + 1),
+                    publish_day=self._day_index,
+                    source=SourceType.OFFICIAL,
+                    credibility_bps=9_500,
+                    text="公司连续二十个交易日低于面值，触发退市，交易终止",
+                    true_effect_bps=-1,
+                )
+            )
+
+    def inject_rumor(self, effect_bps: int = -150) -> None:
+        self.rumor_sentiment_bps = max(-300, min(300, effect_bps))
+        self.news.append(
+            Disclosure(
+                event_id=-(len(self.news) + 1),
+                publish_day=self._day_index,
+                source=SourceType.RUMOR,
+                credibility_bps=3_000,
+                text="市场传闻：公司经营出现重大变化（未经证实）",
+                true_effect_bps=0,
+            )
+        )
+        self.causal_log.append({"day": self._day_index, "source": "rumor", "target": "sentiment", "amount": effect_bps})
+
+    def clarify_rumor(self) -> None:
+        self.rumor_sentiment_bps = 0
+        self.news.append(
+            Disclosure(
+                event_id=-(len(self.news) + 1),
+                publish_day=self._day_index,
+                source=SourceType.OFFICIAL,
+                credibility_bps=9_500,
+                text="官方澄清：此前的市场传闻不属实",
+                true_effect_bps=0,
+            )
+        )
+        self.causal_log.append({"day": self._day_index, "source": "clarification", "target": "sentiment", "amount": 0})
+
+    def _run_opening_auction(self, day: date, reference: int) -> None:
+        open_ms = self.calendar.open_ms(day)
+        self.book.begin_auction()
+        for key in self.agent_keys():
+            if key in self._exclude_from_auto:
+                continue
+            self._agent_order(key, 0, day, open_ms, prefix="auc:")
+        events = self.book.uncross(reference, open_ms)
+        for event in events:
+            if isinstance(event, Trade):
+                self._settle(event)
+            elif isinstance(event, Cancelled):
+                self._unfreeze(event.order_id, event.remaining_qty, open_ms)
+
+    def _pay_dividend(self, day: date, per_share: int) -> None:
+        total = 0
+        postings: list[tuple[int, int]] = []
+        for agent in self.agents():
+            shares = (
+                self.ledger.balance(agent.sec_available)
+                + self.ledger.balance(agent.sec_pending)
+                + self.ledger.balance(agent.sec_frozen)
+            )
+            amount = shares * per_share
+            if amount:
+                postings.append((agent.cash_available, amount))
+                total += amount
+        if not postings or total > self.ledger.balance(self._company_cash):
+            return
+        postings.append((self._company_cash, -total))
+        self._post(
+            "dividend",
+            postings,
+            sim_ms=self.calendar.open_ms(day),
+            cause=f"分红 {per_share} 分/股",
+            idempotency_key=f"dividend:{day.isoformat()}",
+        )
+
+    def trade_gold(self, agent: MarketAgent, qty: int, ts: int, key: str) -> bool:
+        """按模型价格买卖黄金。qty 为正买入、为负卖出。"""
+        if qty == 0:
+            return False
+        price = self.gold.price_cents
+        amount = abs(qty) * price // 10_000
+        if amount <= 0:
+            return False
+        if qty > 0:
+            if self.ledger.balance(agent.cash_available) < amount:
+                return False
+            self._post(
+                "gold_buy",
+                [
+                    (agent.cash_available, -amount),
+                    (self._central, amount),
+                    (self._gold_issuer, -qty),
+                    (agent.gold, qty),
+                ],
+                sim_ms=ts,
+                cause=f"{agent.key} 买入黄金（模型价）",
+                idempotency_key=f"gold:{key}",
+            )
+        else:
+            held = self.ledger.balance(agent.gold)
+            qty = -min(-qty, held)
+            if qty == 0:
+                return False
+            amount = -qty * price // 10_000
+            self._post(
+                "gold_sell",
+                [
+                    (agent.gold, qty),
+                    (self._gold_issuer, -qty),
+                    (self._central, -amount),
+                    (agent.cash_available, amount),
+                ],
+                sim_ms=ts,
+                cause=f"{agent.key} 卖出黄金（模型价）",
+                idempotency_key=f"gold:{key}",
+            )
+        return True
+
+    def trade_bond(self, agent: MarketAgent, qty: int, ts: int, key: str) -> bool:
+        """按模型价格买卖债券（面值一万）。qty 为正买入、为负卖出。"""
+        if qty == 0:
+            return False
+        price = self.bond.price()
+        amount = abs(qty) * price // 10_000
+        if amount <= 0:
+            return False
+        if qty > 0:
+            if self.ledger.balance(agent.cash_available) < amount:
+                return False
+            self._post(
+                "bond_buy",
+                [
+                    (agent.cash_available, -amount),
+                    (self._central, amount),
+                    (self._bond_issuer, -qty),
+                    (agent.bond, qty),
+                ],
+                sim_ms=ts,
+                cause=f"{agent.key} 买入债券（模型价）",
+                idempotency_key=f"bond:{key}",
+            )
+        else:
+            held = self.ledger.balance(agent.bond)
+            qty = -min(-qty, held)
+            if qty == 0:
+                return False
+            amount = -qty * price // 10_000
+            self._post(
+                "bond_sell",
+                [
+                    (agent.bond, qty),
+                    (self._bond_issuer, -qty),
+                    (self._central, -amount),
+                    (agent.cash_available, amount),
+                ],
+                sim_ms=ts,
+                cause=f"{agent.key} 卖出债券（模型价）",
+                idempotency_key=f"bond:{key}",
+            )
+        return True
+
+    def limit_state(self) -> str | None:
+        """涨跌停状态：最新价触及当日价格带上下沿时返回 limit_up / limit_down。"""
+        if self.ruleset.price_limit_bps is None:
+            return None
+        price = self.book.last_price()
+        if price is None:
+            return None
+        reference = self.closes[-1] if self.closes else FUNDAMENTAL_INITIAL
+        low, high = self.ruleset.price_band(reference)
+        if price >= high:
+            return "limit_up"
+        if price <= low:
+            return "limit_down"
+        return None
+
+    def session_state(self, utc_ms: int | None = None) -> str:
+        moment = self.clock.now_ms if utc_ms is None else utc_ms
+        return self.calendar.session_state(moment).value
+
+    def _recent_vol_bps(self) -> int:
+        """近五个交易日平均绝对涨跌幅，整数基点，进入决策前已取整。"""
+        closes = self.closes[-6:]
+        if len(closes) < 2:
+            return 30
+        moves = [
+            abs(closes[i] - closes[i - 1]) * 10_000 // max(1, closes[i - 1])
+            for i in range(1, len(closes))
+        ]
+        return max(1, sum(moves) // len(moves))
+
+    def _round_tick(self, price: int) -> int:
+        tick = self.ruleset.tick_size
+        return max(tick, price // tick * tick)
+
+    def _settle(self, trade: Trade) -> None:
+        buyer = self._agents[trade.buyer]
+        seller = self._agents[trade.seller]
+        amount = trade.price * trade.qty
+
+        buy_order = self._order_of(trade, trade.buyer)
+        sell_order = self._order_of(trade, trade.seller)
+        # 手续费按订单累计成交额计算，避免部分成交被重复收取最低佣金。
+        buy_order.filled_amount += amount
+        new_buy_fee = self.ruleset.fees.commission(buy_order.filled_amount)
+        buy_fee = new_buy_fee - buy_order.fee_paid
+        buy_order.fee_paid = new_buy_fee
+
+        sell_order.filled_amount += amount
+        new_sell_fee = self.ruleset.fees.commission(sell_order.filled_amount)
+        sell_fee = new_sell_fee - sell_order.fee_paid
+        sell_order.fee_paid = new_sell_fee
+        tax = self.ruleset.fees.sell_tax(amount)
+
+        buy_order.cash_frozen -= amount + buy_fee
+        postings = [
+            (buyer.cash_frozen, -(amount + buy_fee)),
+            (seller.cash_available, amount - sell_fee - tax),
+        ]
+        fee_total = buy_fee + sell_fee + tax
+        if fee_total:
+            postings.append((self._fees, fee_total))
+        self._post(
+            "settle_cash",
+            postings,
+            sim_ms=trade.ts,
+            cause=f"成交 {trade.trade_id}",
+            idempotency_key=f"settle:cash:{self.stock}:{trade.trade_id}",
+        )
+        destination = buyer.sec_pending if self.ruleset.t_plus_one else buyer.sec_available
+        self._post(
+            "settle_sec",
+            [(seller.sec_frozen, -trade.qty), (destination, trade.qty)],
+            sim_ms=trade.ts,
+            cause=f"成交 {trade.trade_id}",
+            idempotency_key=f"settle:sec:{self.stock}:{trade.trade_id}",
+        )
+
+        for frozen in (buy_order, sell_order):
+            frozen.remaining_qty -= trade.qty
+            if frozen.remaining_qty == 0:
+                self._refund_remaining_cash(frozen, trade.ts)
+                del self._frozen[frozen.order_id]
+        self.trades.append(trade)
+
+    def _order_of(self, trade: Trade, agent_key: str) -> FrozenOrder:
+        for order_id in (trade.maker_order_id, trade.taker_order_id):
+            frozen = self._frozen.get(order_id)
+            if frozen is not None and frozen.agent == agent_key:
+                return frozen
+        raise GFMSError(f"成交 {trade.trade_id} 找不到 {agent_key} 的冻结订单")
+
+    def _refund_remaining_cash(self, frozen: FrozenOrder, ts: int) -> None:
+        if frozen.cash_frozen <= 0:
+            return
+        agent = self._agents[frozen.agent]
+        self.ledger.transfer(
+            agent.cash_frozen,
+            agent.cash_available,
+            frozen.cash_frozen,
+            kind="unfreeze_cash",
+            sim_ms=ts,
+            cause=f"订单完成退还未用冻结 {frozen.order_id}",
+            idempotency_key=f"refund_order:{self.stock}:{frozen.order_id}",
+        )
+        frozen.cash_frozen = 0
+
+    def _unfreeze(self, order_id: int, remaining_qty: int, ts: int) -> None:
+        frozen = self._frozen.pop(order_id, None)
+        if frozen is None:
+            return
+        agent = self._agents[frozen.agent]
+        remaining_qty = min(int(remaining_qty), frozen.remaining_qty)
+        if frozen.side is Side.BUY:
+            refund = frozen.cash_frozen
+            if refund > 0:
+                self.ledger.transfer(
+                    agent.cash_frozen,
+                    agent.cash_available,
+                    refund,
+                    kind="unfreeze_cash",
+                    sim_ms=ts,
+                    cause=f"撤单解冻 {order_id}",
+                    idempotency_key=f"unfreeze:{self.stock}:{order_id}",
+                )
+        elif remaining_qty > 0:
+            self.ledger.transfer(
+                agent.sec_frozen,
+                agent.sec_available,
+                remaining_qty,
+                kind="unfreeze_sec",
+                sim_ms=ts,
+                cause=f"撤单解冻 {order_id}",
+                idempotency_key=f"unfreeze_sec:{self.stock}:{order_id}",
+            )
+
+    def _close_session(self, ts: int) -> None:
+        for order in self.book.open_orders():
+            for event in self.book.cancel(order.order_id, ts):
+                if isinstance(event, Cancelled):
+                    self._unfreeze(event.order_id, event.remaining_qty, ts)
+        for stop_id in self.book.drain_stops():
+            frozen = self._frozen.get(stop_id)
+            if frozen is not None:
+                self._unfreeze(stop_id, frozen.remaining_qty, ts)
+        if self._frozen:
+            raise GFMSError(f"收盘后仍有未释放的冻结订单：{sorted(self._frozen)}")
+        for agent in self.agents():
+            if self.ledger.balance(agent.cash_frozen) != 0 or self.ledger.balance(agent.sec_frozen) != 0:
+                raise GFMSError(f"收盘后代理 {agent.key} 仍有冻结余额")
+
+    def _post(
+        self,
+        kind: str,
+        postings: list[tuple[int, int]] | tuple[tuple[int, int], ...],
+        *,
+        sim_ms: int,
+        cause: str,
+        idempotency_key: str,
+    ):
+        """本世界过账入口，同时推进本世界的过账链。
+
+        重复幂等键返回旧交易，不重复入链。
+        """
+        txn = self.ledger.post(
+            kind, postings, sim_ms=sim_ms, cause=cause, idempotency_key=idempotency_key
+        )
+        if txn.id > self._last_posting_txn_id:
+            self._last_posting_txn_id = txn.id
+            # 只用本笔内容与本世界前序，不引用全局交易号与 prev_hash：
+            # 那两样随跨世界交错变化，会把容器顺序带进单世界摘要。
+            body = {
+                "prev": self._posting_head,
+                "kind": txn.kind,
+                "sim_ms": txn.sim_ms,
+                "cause": txn.cause,
+                "postings": [[posting.account_id, posting.amount] for posting in txn.postings],
+                "key": txn.idempotency_key,
+            }
+            self._posting_head = hashlib.blake2b(encode_canonical(body), digest_size=32).hexdigest()
+            for posting in txn.postings:
+                self._own_balances[posting.account_id] = (
+                    self._own_balances.get(posting.account_id, 0) + posting.amount
+                )
+        return txn
+
+    def snapshot(self, day: date) -> dict[str, object]:
+        return {
+            "date": day.isoformat(),
+            "day_index": self._day_index,
+            "clock_ms": self.clock.now_ms,
+            "ruleset": self.ruleset.key,
+            "ledger_head": self._posting_head,
+            "balances": {str(account_id): self._own_balances.get(account_id, 0)
+                         for account_id in sorted(self._own_balances)},
+            "book": self.book.snapshot(),
+            "last_price": self.book.last_price() if self.book.last_price() is not None else -1,
+            "trade_count": len(self.trades),
+            "risk": self.risk,
+            "event_drift": self.events.daily_drift_bps(),
+            "halted": bool(getattr(self, "halted", False)),
+            "external_drift": self.exogenous_drift_bps,
+            "bond_yield_bps": self.bond.yield_bps,
+            "policy_rate_bps": self.macro.state.policy_rate_bps,
+            "cpi_published": self.macro.visible("cpi", self._day_index) or 0,
+            "earnings_surprise": self.earnings[-1].surprise_bps if self.earnings else 0,
+            "delisted": self.delisted,
+            "fundamentals": {key: self._agents[key].fundamental for key in sorted(self._agents)},
+            "bond_price": self.bond.price(),
+            "gold_price": self.gold.price_cents,
+            "news_count": len(self.news),
+            "rng": self.rng.light_state(),
+        }

@@ -1,0 +1,141 @@
+"""事件原型、实例与生命周期。
+
+任务书第四部分：事件是对世界状态的结构化转移，新闻只是它的披露方式。
+阶段三首片只做市场级事件（供给冲击、需求冲击、政策冲击），风险模型用整数，
+所有抽样来自（原型、范围键、时间桶）的独立命名流。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+class Lifecycle(str, Enum):
+    ONSET = "onset"
+    ONGOING = "ongoing"
+    RESOLVING = "resolving"
+    ENDED = "ended"
+
+
+@dataclass(frozen=True, slots=True)
+class EventPrototype:
+    key: str
+    category: str
+    level: int
+    base_rate_per_100k: int  # 每十万个（原型, 范围, 日）桶里的基础发生数
+    seasonal: tuple[int, ...] = ()  # 十二个月的风险乘数，百分比；空表示无季节
+    duration_days: tuple[int, int] = (1, 3)
+    effect_bps: tuple[int, int] = (-120, -20)  # 对基本面漂移的影响区间，基点
+    conflicts: tuple[str, ...] = ()
+    text_key: str = ""
+    scope: str = "market"  # market / industry / region / company / facility / city / country / economy_zone / global
+    teaching_tag: str = ""
+    conditions: tuple[str, ...] = ()
+    resources: tuple[str, ...] = ()
+    channels: tuple[str, ...] = ("fundamental",)
+    disclosure_lag_days: int = 0
+    source_type: str = ""
+    followups: tuple[str, ...] = ()
+    template: str = ""
+
+    def risk_per_100k(self, month: int, modifier_pct: int) -> int:
+        season = self.seasonal[month - 1] if self.seasonal else 100
+        bounded = max(50, min(200, modifier_pct))
+        return max(0, self.base_rate_per_100k * season * bounded // 10_000)
+
+
+@dataclass(slots=True)
+class EventInstance:
+    event_id: int
+    prototype_key: str
+    day_index: int
+    duration_days: int
+    effect_bps: int
+    lifecycle: Lifecycle = Lifecycle.ONSET
+    remaining_days: int = 0
+    target: str = "market"
+    severity_pct: int = 100
+    recovery_left: int = 0
+
+    def current_effect_bps(self) -> int:
+        base = self.effect_bps * self.severity_pct // 100
+        if self.lifecycle is Lifecycle.RESOLVING and self.recovery_left > 0:
+            return base * self.recovery_left // 4
+        return base
+
+    def escalate(self, amount_pct: int = 50) -> None:
+        self.severity_pct = min(300, self.severity_pct + amount_pct)
+
+    def advance(self) -> None:
+        if self.lifecycle is Lifecycle.ENDED:
+            return
+        if self.lifecycle is Lifecycle.RESOLVING:
+            self.recovery_left -= 1
+            if self.recovery_left <= 0:
+                self.lifecycle = Lifecycle.ENDED
+            return
+        if self.remaining_days > 1:
+            self.remaining_days -= 1
+            self.lifecycle = Lifecycle.ONGOING
+        elif self.remaining_days == 1:
+            self.remaining_days = 0
+            self.lifecycle = Lifecycle.RESOLVING
+            self.recovery_left = 2
+        else:
+            self.lifecycle = Lifecycle.ENDED
+
+
+@dataclass(slots=True)
+class EventWorld:
+    """事件簿：负责抽样、一致性校验与每日推进。"""
+
+    prototypes: dict[str, EventPrototype] = field(default_factory=dict)
+    active: list[EventInstance] = field(default_factory=list)
+    _next_id: int = 1
+    _active_tags: set[str] = field(default_factory=set)
+
+    def register(self, prototype: EventPrototype) -> None:
+        self.prototypes[prototype.key] = prototype
+
+    def conflicts_with_active(self, prototype: EventPrototype) -> bool:
+        return any(tag in self._active_tags for tag in prototype.conflicts)
+
+    def sample(self, rng_for, day_index: int, month: int, modifier_pct: int = 100) -> list[EventInstance]:
+        """按日抽样。rng_for(prototype_key, day_index) 必须返回确定性的整数生成器。"""
+        spawned: list[EventInstance] = []
+        for key in sorted(self.prototypes):
+            prototype = self.prototypes[key]
+            if self.conflicts_with_active(prototype):
+                continue
+            draw = int(rng_for(key, day_index).integers(0, 100_000))
+            if draw >= prototype.risk_per_100k(month, modifier_pct):
+                continue
+            low, high = prototype.duration_days
+            duration = int(rng_for(key, day_index).integers(low, high + 1))
+            effect_low, effect_high = prototype.effect_bps
+            effect = int(rng_for(key, day_index).integers(effect_low, effect_high + 1))
+            instance = EventInstance(
+                event_id=self._next_id,
+                prototype_key=key,
+                day_index=day_index,
+                duration_days=duration,
+                effect_bps=effect,
+                remaining_days=duration,
+            )
+            self._next_id += 1
+            self.active.append(instance)
+            self._active_tags.update(prototype.conflicts)
+            spawned.append(instance)
+        return spawned
+
+    def daily_drift_bps(self) -> int:
+        return sum(e.current_effect_bps() for e in self.active if e.lifecycle is not Lifecycle.ENDED)
+
+    def advance_day(self) -> None:
+        for event in self.active:
+            event.advance()
+        self.active = [e for e in self.active if e.lifecycle is not Lifecycle.ENDED]
+        self._active_tags = set()
+        for event in self.active:
+            self._active_tags.update(self.prototypes[event.prototype_key].conflicts)

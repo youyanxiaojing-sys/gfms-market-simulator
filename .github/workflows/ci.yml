@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: 运行测试
+        run: python -m pytest
+      - name: 确定性双进程检查
+        run: |
+          PYTHONPATH=src python -c "from gfms.lab.world import World; print(World(20261202).run(10))" > /tmp/run_a.txt
+          PYTHONPATH=src python -c "from gfms.lab.world import World; print(World(20261202).run(10))" > /tmp/run_b.txt
+          diff /tmp/run_a.txt /tmp/run_b.txt

@@ -1,0 +1,210 @@
+"""多市场世界与跨市场传导。
+
+任务书 3.4：跨市场传导只有一条合法载体——真实的信息与资金通道。先收盘市场的价格是公开信息，
+后开盘市场的代理读取它并更新信念，影响强弱取决于经济联系与持仓，而不是预设固定相关。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+
+from gfms.core.fx import FxModel
+from .market import MarketWorld
+
+
+@dataclass
+class MarketLink:
+    market: MarketWorld
+    # 对每个先行市场，传导系数（万分比）：先行市场涨跌基点 * 系数 / 10000 计入本市场基本面漂移
+    linkages: dict[str, int] = field(default_factory=dict)
+
+
+class MultiMarket:
+    def __init__(self) -> None:
+        self.markets: dict[str, MarketLink] = {}
+        self._pending: dict[str, int] = {}
+        self._last_close: dict[str, int] = {}
+        self.closed_today: list[str] = []
+        self.fx = FxModel()
+        self._day: date | None = None
+        self._day_index = 0
+        self._finalized: set[str] = set()
+        self._today_drift: dict[str, int] | None = None
+
+    def add(self, key: str, market: MarketWorld, linkages: dict[str, int] | None = None) -> None:
+        self.markets[key] = MarketLink(market, dict(linkages or {}))
+        self._pending.setdefault(key, 0)
+
+    def keys(self) -> tuple[str, ...]:
+        return tuple(sorted(self.markets))
+
+    def ordered_keys(self, day: date) -> tuple[str, ...]:
+        """按当日收盘时刻排序：先收盘的市场先推进，信息才有先后。"""
+        closers = []
+        for key in self.keys():
+            market = self.markets[key].market
+            if market.calendar.is_trading_day(day):
+                closers.append((market.calendar.close_ms(day), key))
+        return tuple(key for _, key in sorted(closers))
+
+    def advance(self, boundary: str, day: date | None = None) -> dict[str, object]:
+        """按会话边界分段推进：每个市场用各自时区的边界时刻，互不干扰。"""
+        if boundary not in ("morning", "afternoon", "close"):
+            raise ValueError(f"未知会话边界：{boundary}")
+        if day is None:
+            primary = self.markets[self.keys()[0]].market
+            if self._day is None:
+                self._day = primary.trading_dates(self._day_index + 1)[-1]
+            day = self._day
+        if day != self._day:
+            self._day = day
+            self._finalized = set()
+            self._today_drift = None
+        self._start_composite_day()
+        closed: dict[str, str] = {}
+        for key in self.ordered_keys(day):
+            world = self.markets[key].market
+            if key in self._finalized:
+                continue
+            if world._day_state is None:
+                world.exogenous_drift_bps = (self._today_drift or {}).pop(key, 0)
+                started = world._begin_day(day)
+                if isinstance(started, tuple):
+                    closed[key] = started[1]
+                    self._finalized.add(key)
+                    self._publish(key, world)
+                    continue
+            windows = world.calendar.session_windows(day)
+            target = {
+                "morning": windows[0][1],
+                "afternoon": windows[-1][0],
+                "close": world._day_state["close_ms"],
+            }[boundary]
+            target = max(target, world.clock.now_ms)
+            digest = world.advance_to(target)
+            if digest is not None:
+                closed[key] = digest
+                self._finalized.add(key)
+                self._publish(key, world)
+        if len(self._finalized) >= len(self.ordered_keys(day)):
+            self._day = None
+            self._finalized = set()
+            self._today_drift = None
+            self._day_index += 1
+        return {"closed": closed, "day": day.isoformat(),
+                "finished": self._day is None}
+
+    def _start_composite_day(self) -> None:
+        """把跨市场信号冻结为当天的漂移，保证整日与分段推进语义一致。"""
+        if self._today_drift is None:
+            self._today_drift = {key: self._pending.pop(key, 0) for key in self.keys()}
+
+    def run_day(self, day: date) -> dict[str, str]:
+        digests: dict[str, str] = {}
+        self.closed_today = []
+        self._start_composite_day()
+        for key in self.ordered_keys(day):
+            market = self.markets[key].market
+            if not market.calendar.is_trading_day(day):
+                continue
+            market.exogenous_drift_bps = (self._today_drift or {}).pop(key, 0)
+            digests[key] = market.run_day(day)
+            self._publish(key, market)
+            if not self._today_drift:
+                self._today_drift = None
+        self._advance_fx()
+        return digests
+
+    def _advance_fx(self) -> None:
+        """利差推动汇率：高利率货币走强，单日幅度受限。"""
+        if "CN" not in self.markets or "US" not in self.markets:
+            return
+        cn_rate = self.markets["CN"].market.macro.state.policy_rate_bps
+        us_rate = self.markets["US"].market.macro.state.policy_rate_bps
+        shock = max(-20, min(20, -(us_rate - cn_rate) // 20))
+        try:
+            self.fx.advance("CNY", "USD", shock)
+        except KeyError:
+            return
+
+    def run_days(self, count: int) -> list[dict[str, str]]:
+        primary = self.markets[self.keys()[0]].market
+        days = primary.calendar.trading_days(primary.start_date, count)
+        return [self.run_day(day) for day in days]
+
+    def convert(
+        self,
+        from_key: str,
+        to_key: str,
+        from_agent: str,
+        to_agent: str,
+        amount: int,
+        spread_bps: int,
+        sim_ms: int,
+        idempotency_key: str,
+    ) -> int:
+        """跨市场换汇：两个市场各自记账，换汇清算账户承担相反头寸。"""
+        source = self.markets[from_key].market
+        target = self.markets[to_key].market
+        source_agent = source.agent(from_agent)
+        target_agent = target.agent(to_agent)
+        rate = self.fx.rate(source.ruleset.currency, target.ruleset.currency)
+        gross = amount * rate // 1_000_000
+        fee = gross * max(0, spread_bps) // 10_000
+        received = gross - fee
+        if received <= 0:
+            raise ValueError("换汇金额过小")
+        source.ledger.post(
+            "fx_out",
+            [(source_agent.cash_available, -amount), (source._fx_clear, amount)],
+            sim_ms=sim_ms,
+            cause="跨市场换汇：付出",
+            idempotency_key=f"{idempotency_key}:out",
+        )
+        postings = [(target._fx_clear, -gross), (target_agent.cash_available, received)]
+        if fee:
+            postings.append((target._fees, fee))
+        target.ledger.post(
+            "fx_in",
+            postings,
+            sim_ms=sim_ms,
+            cause="跨市场换汇：收到并扣点差",
+            idempotency_key=f"{idempotency_key}:in",
+        )
+        return received
+
+    def composite_index(self) -> list[int]:
+        """按自由流通市值加权的综合指数，首日归一为 1000。"""
+        series = []
+        for key in self.keys():
+            market = self.markets[key].market
+            series.append(market.closes)
+        length = min((len(item) for item in series if item), default=0)
+        if length == 0:
+            return []
+        output: list[int] = []
+        anchors = [item[0] for item in series]
+        for day in range(length):
+            total = 0
+            for item, anchor in zip(series, anchors):
+                total += 1_000 * item[day] // max(1, anchor)
+            output.append(total // max(1, len(series)))
+        return output
+
+    def _publish(self, key: str, market: MarketWorld) -> None:
+        close = market.book.last_price()
+        if close is None:
+            return
+        previous = self._last_close.get(key)
+        self._last_close[key] = close
+        if previous is None or previous <= 0:
+            return
+        change_bps = (close - previous) * 10_000 // previous
+        self.closed_today.append(key)
+        for other_key in self.keys():
+            if other_key == key:
+                continue
+            coefficient = self.markets[other_key].linkages.get(key, 0)
+            if coefficient:
+                self._pending[other_key] = self._pending.get(other_key, 0) + change_bps * coefficient // 10_000

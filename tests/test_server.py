@@ -1,0 +1,739 @@
+import json
+import threading
+import urllib.request
+
+from gfms.server.app import create_server
+
+
+def start_server():
+    server = create_server(port=0, seed=20_261_202)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def get_json(url: str) -> dict:
+    with urllib.request.urlopen(url, timeout=10) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def post_json(url: str, payload: dict) -> dict:
+    data = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def test_terminal_serves_page_and_state() -> None:
+    server, base = start_server()
+    try:
+        with urllib.request.urlopen(base + "/", timeout=10) as response:
+            body = response.read().decode("utf-8")
+        assert "GFMS 交易终端" in body
+        state = get_json(base + "/api/state")
+        assert state["totals"]["currency"] == 0
+        assert state["totals"]["securities"] == 0
+        assert "account" in state and "book" in state
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_invalid_lot_rejected_by_terminal() -> None:
+    server, base = start_server()
+    try:
+        result = post_json(base + "/api/order", {"side": "buy", "qty": 150, "price": 10_000})
+        assert result["ok"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_order_then_step_then_ledger_stays_balanced() -> None:
+    server, base = start_server()
+    try:
+        placed = post_json(base + "/api/order", {"side": "buy", "qty": 100, "price": 10_000})
+        assert placed["ok"] is True
+        stepped = post_json(base + "/api/step", {})
+        assert stepped["ok"] is True
+        state = get_json(base + "/api/state")
+        assert state["day"] == 1
+        assert state["totals"]["currency"] == 0
+        assert state["totals"]["securities"] == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_cancel_own_order() -> None:
+    server, base = start_server()
+    try:
+        post_json(base + "/api/order", {"side": "buy", "qty": 100, "price": 9_000})
+        state = get_json(base + "/api/state")
+        own = [o for o in state["orders"] if o["price"] == 9_000]
+        assert own
+        cancelled = post_json(base + "/api/cancel", {"order_id": own[-1]["id"]})
+        assert cancelled["ok"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_state_supports_two_markets() -> None:
+    server, base = start_server()
+    try:
+        cn = get_json(base + "/api/state?market=CN")
+        us = get_json(base + "/api/state?market=US")
+        assert cn["currency"] == "CNY" and us["currency"] == "USD"
+        assert "CNY" in cn["wallets"] and "USD" in cn["wallets"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_convert_changes_wallets() -> None:
+    server, base = start_server()
+    try:
+        before = get_json(base + "/api/state")
+        result = post_json(base + "/api/convert", {"direction": "CN2US", "amount": 72_000})
+        assert result["ok"] is True
+        after = get_json(base + "/api/state")
+        assert after["wallets"]["CNY"] < before["wallets"]["CNY"]
+        assert after["wallets"]["USD"] > before["wallets"]["USD"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_admin_status_and_time_control() -> None:
+    server, base = start_server()
+    try:
+        status = get_json(base + "/api/admin/status")
+        assert status["day"] == 0
+        for market in status["markets"].values():
+            assert market["invariants"]["currency"] == 0
+            assert market["invariants"]["securities"] == 0
+        paused = post_json(base + "/api/admin/time", {"action": "pause"})
+        assert paused["ok"] is True
+        assert get_json(base + "/api/admin/status")["paused"] is True
+        post_json(base + "/api/admin/time", {"action": "resume"})
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_admin_injection_is_audited_and_affects_state() -> None:
+    server, base = start_server()
+    try:
+        result = post_json(
+            base + "/api/admin/inject",
+            {"market": "CN", "stock": "AAA", "prototype": "supply_shock", "effect_bps": -400, "days": 2},
+        )
+        assert result["ok"] is True
+        status = get_json(base + "/api/admin/status")
+        assert any(item["kind"] == "inject" and item["intervention"] for item in status["audit"])
+        assert status["markets"]["CN:AAA"]["events"]
+        post_json(base + "/api/step", {})
+        after = get_json(base + "/api/admin/status")
+        assert after["markets"]["CN:AAA"]["events"][0]["left"] <= 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_explain_endpoint_returns_chain() -> None:
+    server, base = start_server()
+    try:
+        post_json(base + "/api/step", {})
+        state = get_json(base + "/api/state")
+        if not state["trades"]:
+            return
+        result = get_json(base + "/api/explain?market=CN&stock=AAA&trade_id=1")
+        assert result["ok"] is True
+        assert result["chain"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_bars_endpoint_returns_daily_candles() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(3):
+            post_json(base + "/api/step", {})
+        data = get_json(base + "/api/bars?market=CN&stock=AAA")
+        assert data["ok"] is True
+        for bar in data["bars"]:
+            assert bar["high"] >= bar["low"]
+            assert bar["volume"] > 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_metrics_are_present_and_consistent() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(3):
+            post_json(base + "/api/step", {})
+        state = get_json(base + "/api/state")
+        metrics = state["metrics"]
+        assert metrics["prev_close"] > 0
+        assert isinstance(metrics["change_bps"], int)
+        assert metrics["amplitude_bps"] >= 0
+        assert metrics["volume"] >= 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_watchlist_and_alert_trigger() -> None:
+    server, base = start_server()
+    try:
+        added = post_json(base + "/api/watchlist", {"action": "add", "market": "CN", "stock": "CCC"})
+        assert added["ok"] is True
+        state = get_json(base + "/api/watchlist")
+        assert "CN:CCC" in state["items"]
+
+        alert = post_json(base + "/api/alert", {"market": "CN", "stock": "AAA", "price": 1, "direction": "above"})
+        assert alert["ok"] is True
+        post_json(base + "/api/step", {})
+        after = get_json(base + "/api/watchlist")
+        assert after["triggered"], "价格必然高于一分钱，提醒应触发"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_pnl_and_history_endpoints() -> None:
+    server, base = start_server()
+    try:
+        initial = get_json(base + "/api/state")
+        assert initial["metrics"]["pnl"] == 0
+        for _ in range(3):
+            post_json(base + "/api/step", {})
+        state = get_json(base + "/api/state")
+        assert isinstance(state["metrics"]["pnl"], int)
+        history = get_json(base + "/api/history?market=CN&stock=AAA")
+        assert history["ok"] is True
+        assert all("mine" in row for row in history["rows"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_change_alert_triggers() -> None:
+    server, base = start_server()
+    try:
+        post_json(base + "/api/alert", {"market": "CN", "stock": "AAA",
+                                        "direction": "change_above", "threshold_bps": -10_000})
+        post_json(base + "/api/step", {})
+        state = get_json(base + "/api/watchlist")
+        assert any("涨跌幅" in item for item in state["triggered"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_admin_batch_runs_multiple_seeds() -> None:
+    server, base = start_server()
+    try:
+        result = post_json(base + "/api/admin/batch", {"seeds": 3, "days": 20})
+        assert result["ok"] is True
+        assert len(result["returns"]) == 3
+        assert result["min"] <= result["mean"] <= result["max"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_admin_parameters_are_clamped_and_audited() -> None:
+    server, base = start_server()
+    try:
+        result = post_json(base + "/api/admin/params", {
+            "market": "CN", "stock": "AAA", "action": "set",
+            "event_rate_pct": 500, "mm_spread_pct": 10, "risk_bias": -20,
+        })
+        assert result["ok"] is True
+        params = result["params"]
+        assert params["event_rate_pct"] == 300
+        assert params["mm_spread_pct"] == 25
+        assert params["risk_bias"] == -20
+        status = get_json(base + "/api/admin/status")
+        assert any(item["kind"] == "params" for item in status["audit"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_chaos_preset_applies_knobs() -> None:
+    server, base = start_server()
+    try:
+        result = post_json(base + "/api/admin/preset", {"market": "CN", "stock": "AAA", "preset": "stress"})
+        assert result["ok"] is True
+        params = post_json(base + "/api/admin/params", {"market": "CN", "stock": "AAA", "action": "get"})
+        assert params["params"]["event_rate_pct"] == 300
+        assert params["params"]["mm_spread_pct"] == 220
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_admin_fork_compares_without_touching_parent() -> None:
+    from gfms.core.store import Store
+    from gfms.server.app import Terminal
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Store(f"{tmp}/f.db")
+        terminal = Terminal(store=store)
+        for _ in range(5):
+            terminal.step()
+        parent_head = terminal.cn.worlds["AAA"].chain.head
+        result = terminal.admin_fork({"market": "CN", "stock": "AAA", "day": 2, "preset": "stress"})
+        assert result["ok"] is True
+        assert terminal.cn.worlds["AAA"].chain.head == parent_head
+        assert result["fork"]["parent_price"] is not None
+        store.close()
+
+
+def test_limitations_endpoint_lists_assumptions() -> None:
+    server, base = start_server()
+    try:
+        data = get_json(base + "/api/limitations")
+        assert data["ok"] is True
+        assert len(data["limitations"]) >= 5
+        assert "模拟" in data["disclaimer"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_large_order_returns_risk_hint() -> None:
+    server, base = start_server()
+    try:
+        result = post_json(base + "/api/order", {"side": "sell", "qty": 50_000, "price": 10_000})
+        assert result["ok"] is True
+        assert result.get("hints"), "大额订单应当给出风险提示"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_review_endpoint_returns_flags() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(3):
+            post_json(base + "/api/step", {})
+        data = get_json(base + "/api/review?market=CN&stock=AAA")
+        assert data["ok"] is True
+        assert isinstance(data["flags"], list)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_session_summary_fields() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(3):
+            post_json(base + "/api/step", {})
+        data = get_json(base + "/api/summary?market=CN&stock=AAA")
+        assert data["ok"] is True
+        assert {"return_bps", "volatility_bps", "risk_adjusted", "review"} <= set(data)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_summary_includes_luck_percentile() -> None:
+    server, base = start_server()
+    try:
+        post_json(base + "/api/step", {})
+        data = get_json(base + "/api/summary?market=CN&stock=AAA")
+        assert 0 <= data["luck_percentile"] <= 100
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_report_renders_html_with_disclaimer() -> None:
+    server, base = start_server()
+    try:
+        with urllib.request.urlopen(base + "/api/report?market=CN&stock=AAA", timeout=10) as response:
+            body = response.read().decode("utf-8")
+        assert "GFMS 复盘报告" in body
+        assert "模拟世界，非投资建议" in body
+        assert "模型局限" in body
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_industry_index_endpoint() -> None:
+    server, base = start_server()
+    try:
+        post_json(base + "/api/step", {})
+        data = get_json(base + "/api/industry")
+        assert data["ok"] is True
+        assert data["members"] == ["AAA"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_admin_region_shock_is_audited() -> None:
+    server, base = start_server()
+    try:
+        result = post_json(base + "/api/admin/region", {"region": "port", "effect_bps": -300})
+        assert result["ok"] is True
+        assert result["applied"]["AAA"] == -300
+        status = get_json(base + "/api/admin/status")
+        assert any(item["kind"] == "region" for item in status["audit"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_minute_bars_endpoint() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(3):
+            post_json(base + "/api/step", {})
+        data = get_json(base + "/api/bars?market=CN&stock=AAA&period=minute")
+        assert data["ok"] is True
+        assert len(data["bars"]) <= 240
+        assert all(bar["high"] >= bar["low"] for bar in data["bars"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_rumor_and_clarification_endpoints() -> None:
+    server, base = start_server()
+    try:
+        rumor = post_json(base + "/api/admin/rumor", {"market": "CN", "stock": "AAA", "effect_bps": -180})
+        assert rumor["ok"] is True
+        clarify = post_json(base + "/api/admin/rumor", {"market": "CN", "stock": "AAA", "action": "clarify"})
+        assert clarify["ok"] is True
+        status = get_json(base + "/api/admin/status")
+        kinds = {item["kind"] for item in status["audit"]}
+        assert {"rumor", "clarify"} <= kinds
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_truth_reveal_endpoint() -> None:
+    server, base = start_server()
+    try:
+        post_json(base + "/api/admin/rumor", {"market": "CN", "stock": "AAA", "effect_bps": -120})
+        data = get_json(base + "/api/reveal?market=CN&stock=AAA")
+        assert data["ok"] is True
+        assert "policy_rate_bps" in data["latent"]
+        assert data["rumors"] and data["rumors"][0]["true_effect_bps"] == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_state_includes_market_regime() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(5):
+            post_json(base + "/api/step", {})
+        regime = get_json(base + "/api/state")["regime"]
+        assert regime["trend"] in {"上涨", "下跌", "震荡", "未知"}
+        assert isinstance(regime["labels"], list)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_typical_facts_endpoint() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(10):
+            post_json(base + "/api/step", {})
+        data = get_json(base + "/api/facts?market=CN&stock=AAA")
+        assert data["ok"] is True
+        assert "kurtosis" in data["facts"]
+        assert data["days"] >= 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_order_types_and_fok_refund() -> None:
+    server, base = start_server()
+    try:
+        market = post_json(base + "/api/order", {"side": "buy", "qty": 100, "price": 10_000,
+                                                 "order_type": "market"})
+        assert market["ok"] is True
+        before = get_json(base + "/api/state")["account"]["cash"]
+        fok = post_json(base + "/api/order", {"side": "buy", "qty": 10_000, "price": 9_000,
+                                              "order_type": "fok"})
+        assert fok["ok"] is False, "盘口没有卖的，FOK 必须拒单"
+        after = get_json(base + "/api/state")["account"]["cash"]
+        assert after == before, "拒单必须把钱退回来"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_terminal_accepts_sell_stop_order() -> None:
+    server, base = start_server()
+    try:
+        result = post_json(base + "/api/order", {"side": "sell", "qty": 100, "price": 9_000,
+                                                 "order_type": "stop"})
+        assert result["ok"] is True
+        buy_stop = post_json(base + "/api/order", {"side": "buy", "qty": 100, "price": 10_500,
+                                                  "order_type": "stop"})
+        assert buy_stop["ok"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_rejection_messages_are_specific() -> None:
+    server, base = start_server()
+    try:
+        odd = post_json(base + "/api/order", {"side": "buy", "qty": 150, "price": 10_000})
+        assert "整数倍" in odd["message"]
+        band = post_json(base + "/api/order", {"side": "buy", "qty": 100, "price": 20_000})
+        assert "涨跌幅" in band["message"]
+        cash = post_json(base + "/api/order", {"side": "buy", "qty": 1_000_000, "price": 10_000})
+        assert "资金不足" in cash["message"]
+        shares = post_json(base + "/api/order", {"side": "sell", "qty": 999_900, "price": 10_000})
+        assert "证券不足" in shares["message"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_state_exposes_price_band() -> None:
+    server, base = start_server()
+    try:
+        band = get_json(base + "/api/state")["band"]
+        assert band and band["low"] < band["high"]
+        us = get_json(base + "/api/state?market=US&stock=USX")["band"]
+        assert us is None, "美股没有涨跌幅限制"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_state_reports_session_kind() -> None:
+    server, base = start_server()
+    try:
+        session = get_json(base + "/api/state")["session"]
+        assert session in {"trading", "holiday"}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_auction_days_keep_ledger_balanced() -> None:
+    from gfms.server.app import Terminal
+
+    terminal = Terminal(days=30)
+    for _ in range(10):
+        terminal.step()
+    for world in terminal.cn.worlds.values():
+        world.ledger.assert_invariants()
+        assert world.currency_total() == 0
+    terminal.us.ledger.assert_invariants()
+
+
+def test_scenario_endpoint_runs_named_scenario() -> None:
+    server, base = start_server()
+    try:
+        data = get_json(base + "/api/scenario?key=rate_hike&seed=1")
+        assert data["ok"] is True
+        assert data["name"] and data["questions"]
+        bad = get_json(base + "/api/scenario?key=no_such")
+        assert bad["ok"] is False and bad["catalog"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_news_for_date_endpoint() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(25):
+            post_json(base + "/api/step", {})
+        date_str = get_json(base + "/api/state")["date"]
+        data = get_json(base + f"/api/news?market=CN&stock=AAA&date={date_str}")
+        assert data["ok"] is True
+        assert isinstance(data["items"], list)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_player_can_buy_bonds() -> None:
+    server, base = start_server()
+    try:
+        before = get_json(base + "/api/state")["bond"]
+        result = post_json(base + "/api/bond", {"market": "CN", "stock": "AAA", "qty": 100})
+        assert result["ok"] is True
+        after = get_json(base + "/api/state")["bond"]
+        assert after["held"] == before["held"] + 100
+        assert after["value"] > before["value"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_admin_session_boundaries_endpoint() -> None:
+    server, base = start_server()
+    try:
+        data = get_json(base + "/api/admin/sessions")
+        assert data["ok"] is True
+        assert data["boundaries"][0]["time"] == "09:30"
+        assert data["intraday"] is False
+        assert "分段" in data["note"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_news_duplicate_rate_endpoint() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(40):
+            post_json(base + "/api/step", {})
+        data = get_json(base + "/api/news/stats?market=CN&stock=AAA")
+        assert data["ok"] is True
+        assert 0.0 <= data["duplicate_rate"] <= 1.0
+        assert data["unique"] <= data["total"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_event_frequency_endpoint() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(80):
+            post_json(base + "/api/step", {})
+        data = get_json(base + "/api/events/stats?market=CN&stock=AAA")
+        assert data["ok"] is True
+        assert data["total"] >= 0
+        assert 0.0 <= data["low_level_share"] <= 1.0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_long_session_with_allocator_and_auction_is_stable() -> None:
+    from gfms.server.app import Terminal
+
+    terminal = Terminal(days=120)
+    for _ in range(60):
+        terminal.step()
+    stats = terminal.event_stats("CN", "AAA")
+    assert stats["total"] >= 1
+    for world in terminal.cn.worlds.values():
+        world.ledger.assert_invariants()
+
+
+def test_index_composition_endpoint() -> None:
+    server, base = start_server()
+    try:
+        data = get_json(base + "/api/index")
+        assert data["ok"] is True
+        assert len(data["members"]) == 8
+        assert sum(item["weight_bp"] for item in data["members"]) == 10_000
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_market_breadth_endpoint() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(8):
+            post_json(base + "/api/step", {})
+        data = get_json(base + "/api/breadth?market=CN")
+        assert data["ok"] is True
+        total = data["advances"] + data["declines"] + data["unchanged"]
+        assert total == 8
+        assert -1.0 <= data["breadth"] <= 1.0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_risk_panel_endpoint() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(25):
+            post_json(base + "/api/step", {})
+        data = get_json(base + "/api/risk?window=20")
+        assert data["ok"] is True
+        assert len(data["volatility_bps"]) == 8
+        assert len(data["correlations"]) == 28
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_intraday_boundaries_advance_terminal_only_at_close() -> None:
+    server, base = start_server()
+    try:
+        morning = post_json(base + "/api/admin/boundary", {"boundary": "morning"})
+        assert morning["ok"] is True and morning["finished"] is False
+        assert get_json(base + "/api/state")["day"] == 0
+
+        blocked = post_json(base + "/api/step", {})
+        assert blocked["ok"] is False
+        assert "盘中" in blocked["message"]
+
+        post_json(base + "/api/admin/boundary", {"boundary": "afternoon"})
+        close = post_json(base + "/api/admin/boundary", {"boundary": "close"})
+        assert close["ok"] is True and close["finished"] is True
+        assert get_json(base + "/api/state")["day"] == 1
+
+        sessions = get_json(base + "/api/admin/sessions")
+        assert sessions["intraday"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_gold_endpoint_and_state_expose_model_price() -> None:
+    server, base = start_server()
+    try:
+        post_json(base + "/api/step", {})
+        state = get_json(base + "/api/state")
+        assert state["gold"]["is_model_price"] is True
+        assert state["gold"]["price"] > 0
+        data = get_json(base + "/api/gold")
+        assert data["ok"] is True
+        assert data["is_model_price"] is True
+        assert {item["channel"] for item in data["factors"]} == {"实际利率", "预期差", "避险需求"}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_pause_blocks_step_and_jump_forward_advances_days() -> None:
+    server, base = start_server()
+    try:
+        post_json(base + "/api/admin/time", {"action": "pause"})
+        blocked = post_json(base + "/api/step", {})
+        assert blocked["ok"] is False and "暂停" in blocked["message"]
+
+        jumped = post_json(base + "/api/admin/time", {"action": "jump", "days": 5})
+        assert jumped["ok"] is True
+        assert jumped["day"] == 5
+        assert get_json(base + "/api/state")["day"] == 5
+
+        post_json(base + "/api/admin/time", {"action": "resume"})
+        assert post_json(base + "/api/step", {})["ok"] is True
+        assert get_json(base + "/api/state")["day"] == 6
+    finally:
+        server.shutdown()
+        server.server_close()

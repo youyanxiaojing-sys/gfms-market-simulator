@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GFMS 交易终端</title>
+<style>
+  :root{--bg:#0b1220;--panel:#121a2b;--line:#1f2b42;--text:#e2e8f0;--muted:#94a3b8;--accent:#4cc9f0;--green:#22c55e;--red:#ef4444}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;font-size:14px}
+  .wrap{max-width:1080px;margin:0 auto;padding:16px}
+  header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+  h1{font-size:18px;margin:0}
+  .badge{font-size:11px;border:1px solid #f59e0b55;color:#fbbf24;border-radius:999px;padding:1px 8px}
+  .tabs button.active{background:#16324a;border-color:var(--accent);color:#fff}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .label{color:var(--muted);font-size:12px}
+  .value{font-size:18px;font-weight:600;margin-top:2px}
+  .grid{display:grid;grid-template-columns:1.1fr 1fr;gap:12px;margin-bottom:12px}
+  .panel-title{font-size:12px;color:var(--muted);margin:0 0 8px}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  th,td{text-align:right;padding:4px 2px;border-bottom:1px dashed #1b2438}
+  th:first-child,td:first-child{text-align:left}
+  th{color:var(--muted);font-weight:500;font-size:12px}
+  .bid{color:var(--green)} .ask{color:var(--red)}
+  form{display:grid;grid-template-columns:0.9fr 0.9fr 0.9fr 1.1fr auto;gap:8px}
+  input,select,button{background:#0e1728;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:14px}
+  button{cursor:pointer;background:#16324a;border-color:#1d4d6e;white-space:nowrap}
+  button:hover{background:#1b3d5a}
+  .msg{min-height:20px;color:var(--muted);margin:8px 0}
+  .row{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px dashed #1b2438}
+  .muted{color:var(--muted)}
+  .fxrow{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center}
+  @media(max-width:760px){.kpis{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}form{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>GFMS 交易终端</h1>
+    <span class="badge">模拟世界 · 非投资建议</span>
+    <span class="tabs">
+      <button id="tab-CN" class="active" onclick="switchMarket('CN')">A 股</button>
+      <button id="tab-US" onclick="switchMarket('US')">美股</button>
+    </span>
+    <span class="tabs" id="stock-tabs"></span>
+    <span class="muted" id="meta"></span>
+  </header>
+
+  <div class="kpis">
+    <div class="card"><div class="label">最新价 / 涨跌幅</div><div class="value" id="price">-</div></div>
+    <div class="card"><div class="label">本市场可用资金</div><div class="value" id="cash">-</div></div>
+    <div class="card"><div class="label">持仓（股）</div><div class="value" id="shares">-</div></div>
+    <div class="card"><div class="label">T+1 / 待交收</div><div class="value" id="pending">-</div></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <p class="panel-title" id="order-title">下单（整手 100 股、±10%）</p>
+      <form id="order-form">
+        <select id="side"><option value="buy">买入</option><option value="sell">卖出</option></select>
+        <select id="order-type">
+          <option value="limit">限价</option><option value="market">市价</option>
+          <option value="ioc">IOC</option><option value="fok">FOK</option><option value="stop">止损</option>
+        </select>
+        <input id="qty" type="number" value="100" step="1" min="1" aria-label="数量">
+        <input id="px" type="number" value="10000" step="1" min="1" aria-label="价格（最小单位）">
+        <button id="submit" type="submit">提交</button>
+      </form>
+      <div class="msg" id="msg">价格单位是本币最小单位，A 股 10000 表示 100.00 元。</div>
+      <button id="step">推进一个交易日</button>
+      <button onclick="runReview()">交易复盘</button>
+      <button onclick="runSummary()">本局总结</button>
+      <button onclick="openReport()">导出复盘报告</button>
+      <button onclick="revealTruth()">事后真值</button>
+      <span class="muted" id="dayinfo"></span>
+    </div>
+    <div class="card">
+      <p class="panel-title">五档盘口</p>
+      <table id="book"><tbody></tbody></table>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px">
+    <p class="panel-title">K 线（由成交合成）
+      <select id="period" onchange="period=this.value; refresh()">
+        <option value="day">日线</option><option value="minute">分钟线</option>
+      </select></p>
+    <svg id="kline" viewBox="0 0 860 240" style="width:100%;height:auto;display:block"></svg>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <p class="panel-title">我的挂单</p>
+      <table id="orders"><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <p class="panel-title">自选与提醒</p>
+      <div class="fxrow">
+        <input id="alert-px" type="number" value="10000" step="1" min="1" aria-label="提醒价或基点">
+        <select id="alert-kind">
+          <option value="above">价格高于</option>
+          <option value="below">价格低于</option>
+          <option value="change_above">涨幅超过（基点）</option>
+          <option value="change_below">跌幅超过（基点）</option>
+        </select>
+      </div>
+      <div class="fxrow" style="margin-top:8px">
+        <button onclick="setAlert()">设置提醒</button>
+        <button onclick="watch('add')">加入自选</button>
+        <button onclick="watch('remove')">移出自选</button>
+      </div>
+      <div id="watch-list" class="muted" style="margin-top:8px"></div>
+      <div id="alerts" class="muted"></div>
+    </div>
+
+    <div class="card">
+      <p class="panel-title">债券（模型价）</p>
+      <div class="row"><span>持有 / 市值</span><span id="bond-held">-</span></div>
+      <div class="row"><span>价格 / 收益率</span><span id="bond-price">-</span></div>
+      <div class="fxrow" style="margin-top:8px">
+        <input id="bond-qty" type="number" value="100" step="10" aria-label="债券数量">
+        <button onclick="bondTrade(1)">买入</button>
+        <button onclick="bondTrade(-1)">卖出</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <p class="panel-title">钱包与换汇</p>
+      <div class="row"><span>人民币</span><span id="wallet-cny">-</span></div>
+      <div class="row"><span>美元</span><span id="wallet-usd">-</span></div>
+      <div class="fxrow" style="margin-top:8px">
+        <input id="fx-amount" type="number" value="10000" step="100" min="1" aria-label="换汇金额">
+        <button onclick="convert('CN2US')">人民币换美元</button>
+        <button onclick="convert('US2CN')">美元换人民币</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px">
+    <p class="panel-title">行业指数（综合）</p>
+    <svg id="industry" viewBox="0 0 860 180" style="width:100%;height:auto;display:block"></svg>
+    <table id="index-members" style="margin-top:8px"><tbody></tbody></table>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <p class="panel-title">最近成交</p>
+      <table id="trades"><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <p class="panel-title">市场新闻（模拟世界）</p>
+      <div id="news" class="list"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px">
+    <p class="panel-title">教学情景（点一下跑一次）</p>
+    <div class="fxrow">
+      <select id="scenario-key">
+        <option value="rate_hike">加息周期与估值压缩</option>
+        <option value="energy_shock">能源价格冲击</option>
+        <option value="port_closure">港口与供应链中断</option>
+        <option value="margin_call">杠杆踩踏与流动性枯竭</option>
+        <option value="rumor">传闻与澄清</option>
+        <option value="flash_crash">闪崩与熔断</option>
+      </select>
+      <button onclick="runScenario()">运行情景</button>
+    </div>
+    <div id="scenario-out" class="muted" style="font-size:12px;line-height:1.8;margin-top:8px">尚未运行</div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px">
+    <p class="panel-title">典型事实（这个世界自己的统计规律）</p>
+    <div id="facts" class="muted" style="font-size:12px;line-height:1.8">数据不足</div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px">
+    <p class="panel-title">风险面板（滚动 20 日）</p>
+    <div id="risk" class="muted" style="font-size:12px;line-height:1.8">数据不足</div>
+  </div>
+
+  <div class="card">
+    <p class="panel-title">模型局限（模拟世界）</p>
+    <div id="limits" class="muted" style="font-size:12px;line-height:1.8"></div>
+  </div>
+
+  <div class="card">
+    <div class="row"><span>账本自检（本币 / 证券总额应为 0）</span><span id="totals" class="muted">-</span></div>
+    <div class="row"><span>本市场费用与税累计</span><span id="fees" class="muted">-</span></div>
+  </div>
+</div>
+<script>
+let market = 'CN';
+let stock = 'AAA';
+let period = 'day';
+let causalDates = new Set();
+const fmt = v => (v === null || v === undefined) ? '-' : (v / 100).toFixed(2);
+const $ = id => document.getElementById(id);
+
+function switchMarket(key){
+  market = key;
+  stock = key === 'CN' ? 'AAA' : 'USX';
+  $('tab-CN').classList.toggle('active', key === 'CN');
+  $('tab-US').classList.toggle('active', key === 'US');
+  refresh();
+}
+
+function switchStock(key){ stock = key; refresh(); }
+
+async function refresh(){
+  const s = await (await fetch(`/api/state?market=${market}&stock=${stock}`)).json();
+  const m = s.metrics || {};
+  const chg = (m.change_bps || 0) / 100;
+  $('price').innerHTML = `${fmt(s.last_price)} <span style="font-size:13px;color:${chg >= 0 ? '#22c55e' : '#ef4444'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>`;
+  const band = s.band;
+  if (band) {
+    $('meta').textContent += ` · 跌停 ${(band.low/100).toFixed(2)} / 涨停 ${(band.high/100).toFixed(2)}`;
+  }
+  const reg = s.regime || {};
+  if (s.limit_state === 'limit_up') $('meta').textContent += ' · 涨停封板';
+  if (s.limit_state === 'limit_down') $('meta').textContent += ' · 跌停封板';
+  $('meta').textContent += ` · 振幅 ${((m.amplitude_bps || 0) / 100).toFixed(2)}% · 成交量 ${(m.volume || 0).toLocaleString()} · 状态 ${(reg.labels || []).join(' / ') || '样本不足'}`;
+  $('cash').textContent = fmt(s.account.cash);
+  const m0 = s.metrics || {};
+  const pnl = (m0.pnl || 0) / 100;
+  $('shares').innerHTML = `${s.account.shares.toLocaleString()} <span style="font-size:12px;color:${pnl >= 0 ? '#22c55e' : '#ef4444'}">${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}</span>`;
+  $('pending').textContent = s.account.pending.toLocaleString();
+  $('meta').textContent = `${s.market} ${s.stock} · ${s.date} · 第 ${s.day + 1} 个交易日`;
+  $('dayinfo').textContent = s.finished ? ' 已到最后一个交易日' : '';
+  $('totals').textContent = `本币 ${s.totals.currency} / 证券 ${s.totals.securities}`;
+  $('fees').textContent = fmt(s.totals.fees);
+  const b = s.bond || {};
+  $('bond-held').textContent = `${(b.held || 0).toLocaleString()} / ${fmt(b.value || 0)}`;
+  $('bond-price').textContent = `${fmt(b.price || 0)} / ${((b.yield_bps || 0) / 100).toFixed(2)}%`;
+  $('wallet-cny').textContent = fmt(s.wallets.CNY) + ' 元';
+  $('wallet-usd').textContent = fmt(s.wallets.USD) + ' 美元';
+  $('stock-tabs').innerHTML = (s.stocks || []).map(k =>
+    `<button class="${k === s.stock ? 'active' : ''}" onclick="switchStock('${k}')">${k}</button>`).join('');
+  $('order-title').textContent = market === 'CN'
+    ? '下单（A 股：整手 100 股、±10%）'
+    : '下单（美股：1 股起、无涨跌幅）';
+
+  const books = [];
+  s.book.asks.slice().reverse().forEach(([p,q]) => books.push(`<tr><td class="ask">卖 ${fmt(p)}</td><td>${q.toLocaleString()}</td></tr>`));
+  s.book.bids.forEach(([p,q]) => books.push(`<tr><td class="bid">买 ${fmt(p)}</td><td>${q.toLocaleString()}</td></tr>`));
+  $('book').querySelector('tbody').innerHTML = books.join('') || '<tr><td class="muted">暂无挂单</td></tr>';
+
+  $('orders').querySelector('tbody').innerHTML = s.orders.map(o =>
+    `<tr><td>${o.side === 'buy' ? '买入' : '卖出'}</td><td>${fmt(o.price)}</td><td>${o.qty}</td>
+     <td><button onclick="cancelOrder(${o.id})">撤单</button></td></tr>`).join('') || '<tr><td class="muted">没有挂单</td></tr>';
+
+  $('trades').querySelector('tbody').innerHTML = s.trades.map((t, i) =>
+    `<tr><td>${fmt(t.price)}</td><td>${t.qty}</td>
+     <td><button onclick="explainTrade(${t.id})">为什么</button></td></tr>`).join('')
+    || '<tr><td class="muted">暂无成交</td></tr>';
+
+  const wl = await (await fetch('/api/watchlist')).json();
+  $('watch-list').textContent = '自选：' + ((wl.items || []).join('、') || '空');
+  $('alerts').textContent = (wl.triggered || []).slice(-3).join('；');
+
+  const facts = await (await fetch(`/api/facts?market=${market}&stock=${stock}`)).json();
+  if (facts.ok && facts.days > 3) {
+    const f = facts.facts;
+    $('facts').innerHTML =
+      `超额峰度 ${f.kurtosis.toFixed(2)}（真实市场通常为正）<br>` +
+      `收益一阶自相关 ${f.return_acf1.toFixed(3)}（应接近零）<br>` +
+      `平方收益自相关均值 ${f.squared_acf_1_10.toFixed(3)}（正数代表波动聚集）<br>` +
+      `杠杆效应 ${f.leverage.toFixed(3)}（负值代表跌后波动更大）<br>` +
+      `量价相关 ${f.volume_vol_corr.toFixed(3)}（应偏正）`;
+  } else { $('facts').textContent = '样本不足，先推进几个交易日'; }
+
+  const risk = await (await fetch('/api/risk?window=20')).json();
+  if (risk.ok) {
+    const vols = Object.entries(risk.volatility_bps || {}).map(([k, v]) => `${k} ${(v/100).toFixed(2)}%`).join(' · ');
+    const corrs = (risk.correlations || []).map(c => `${c.a}/${c.b} ${c.value.toFixed(2)}`).join(' · ');
+    $('risk').innerHTML = `波动率：${vols}<br>相关性：${corrs}`;
+  }
+
+  const bd = await (await fetch(`/api/breadth?market=${market}`)).json();
+  if (bd.ok) {
+    $('meta').textContent += ` · 涨 ${bd.advances} 跌 ${bd.declines} 中位 ${(bd.median_bps/100).toFixed(2)}%`;
+  }
+  const idx = await (await fetch('/api/index')).json();
+  if (idx.ok) {
+    $('index-members').querySelector('tbody').innerHTML = (idx.members || []).map(m =>
+      `<tr><td>${m.stock}</td><td>${(m.price/100).toFixed(2)}</td><td>${(m.weight_bp/100).toFixed(2)}%</td></tr>`).join('');
+  }
+  const ind = await (await fetch('/api/industry')).json();
+  drawLine('industry', ind.index || [], '#4cc9f0');
+
+  const kb = await (await fetch(`/api/bars?market=${market}&stock=${stock}&period=${period}`)).json();
+  drawKline(kb.bars || []);
+
+  $('news').innerHTML = (s.news || []).map(n =>
+    `<div class="row"><span>${n.text}</span><span class="muted">${n.source} · 可信度 ${(n.credibility/100).toFixed(0)}%</span></div>`).join('')
+    || '<div class="muted">暂无新闻</div>';
+}
+
+function drawLine(id, values, color){
+  const svg = document.getElementById(id);
+  if(!values.length){ svg.innerHTML = '<text x="16" y="40" fill="#94a3b8" font-size="13">暂无数据</text>'; return; }
+  const w = 860, h = 180, pad = 24;
+  const lo = Math.min(...values), hi = Math.max(...values);
+  const span = Math.max(1, hi - lo);
+  svg.innerHTML = `<polyline fill="none" stroke="${color}" stroke-width="2" points="` +
+    values.map((v, i) => `${pad + (w - 2 * pad) * i / Math.max(1, values.length - 1)},${h - pad - (h - 2 * pad) * (v - lo) / span}`).join(' ') + `"/>`;
+}
+function drawKline(bars){
+  const svg = document.getElementById('kline');
+  if(!bars.length){ svg.innerHTML = '<text x="16" y="40" fill="#94a3b8" font-size="13">暂时没有成交，先推进一个交易日</text>'; return; }
+  const marks = causalDates;
+  const w = 860, h = 240, pad = 20;
+  const lo = Math.min(...bars.map(b => b.low));
+  const hi = Math.max(...bars.map(b => b.high));
+  const span = Math.max(1, hi - lo);
+  const step = Math.min((w - 2 * pad) / bars.length, 24);
+  const left = pad + ((w - 2 * pad) - step * bars.length) / 2;
+  const y = v => h - pad - (h - 2 * pad) * (v - lo) / span;
+  svg.innerHTML = bars.map((b, i) => {
+    const x = left + i * step;
+    const up = b.close >= b.open;
+    const color = up ? '#22c55e' : '#ef4444';
+    const top = y(Math.max(b.open, b.close));
+    const bottom = y(Math.min(b.open, b.close));
+    const mark = marks.has(b.date) ? `<line x1="${x + step / 2}" y1="${pad}" x2="${x + step / 2}" y2="${h - pad}" stroke="#f59e0b" stroke-dasharray="3 3" stroke-width="1"/>` : '';
+    const tip = `<title>${b.date} 开 ${(b.open/100).toFixed(2)} 高 ${(b.high/100).toFixed(2)} 低 ${(b.low/100).toFixed(2)} 收 ${(b.close/100).toFixed(2)} 量 ${b.volume}</title>`;
+    return mark + `<g style="cursor:pointer" onclick="showDayNews('${b.date}')">${tip}` +
+      `<line x1="${x + step / 2}" y1="${y(b.high)}" x2="${x + step / 2}" y2="${y(b.low)}" stroke="${color}"/>` +
+      `<rect x="${x + step * 0.2}" y="${top}" width="${Math.max(1, step * 0.6)}" height="${Math.max(1, bottom - top)}" fill="${color}"/></g>`;
+  }).join('');
+}
+
+async function post(url, body){
+  const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  const data = await res.json();
+  $('msg').textContent = data.message || '';
+  await refresh();
+}
+
+$('order-form').addEventListener('submit', e => {
+  e.preventDefault();
+  post('/api/order', {market, stock, side: $('side').value, qty: Number($('qty').value),
+    price: Number($('px').value), order_type: $('order-type').value});
+});
+$('step').addEventListener('click', () => post('/api/step', {}));
+function cancelOrder(id){ post('/api/cancel', {market, stock, order_id: id}); }
+async function explainTrade(id){
+  const r = await fetch(`/api/explain?market=${market}&stock=${stock}&trade_id=${id}`);
+  const d = await r.json();
+  if (d.ok && d.causal) {
+    causalDates = new Set(d.causal.map(item => item.date));
+    refresh();
+  }
+  $('msg').textContent = d.ok ? (d.chain || []).join(' ｜ ') : (d.message || '无法解释');
+}
+async function revealTruth(){
+  const r = await (await fetch(`/api/reveal?market=${market}&stock=${stock}`)).json();
+  if(!r.ok){ $('msg').textContent = r.message || '无法揭示'; return; }
+  const lat = r.latent, pub = r.published;
+  $('msg').textContent = `潜在：利率 ${(lat.policy_rate_bps/100).toFixed(2)}%、通胀 ${(lat.inflation_bps/100).toFixed(2)}%` +
+    `｜公布：CPI ${pub.cpi === null ? '未公布' : (pub.cpi/100).toFixed(2) + '%'}` +
+    `｜传闻 ${r.rumors.length} 条（真实影响均为 ${r.rumors.map(x => x.true_effect_bps).join('/') || '无'}）`;
+}
+async function bondTrade(sign){
+  const qty = Number($('bond-qty').value) * sign;
+  await post('/api/bond', {market, stock, qty});
+}
+async function showDayNews(dateStr){
+  const r = await (await fetch(`/api/news?market=${market}&stock=${stock}&date=${dateStr}`)).json();
+  if(!r.ok){ $('msg').textContent = r.message || '查不到'; return; }
+  $('msg').textContent = r.items.length
+    ? `${dateStr}：` + r.items.map(x => `${x.text}（${x.source}，${(x.credibility/100).toFixed(0)}%）`).join('；')
+    : `${dateStr} 没有新闻披露`;
+}
+async function runScenario(){
+  const key = document.getElementById('scenario-key').value;
+  document.getElementById('scenario-out').textContent = '运行中……';
+  const r = await (await fetch(`/api/scenario?key=${key}&seed=1`)).json();
+  if(!r.ok){ document.getElementById('scenario-out').textContent = r.message || '运行失败'; return; }
+  document.getElementById('scenario-out').innerHTML =
+    `<b>${r.name}</b>｜收益 ${(r.return_bps/100).toFixed(2)}%｜成交 ${r.trades} 笔｜新闻 ${r.news} 条<br>` +
+    `机制：${r.mechanism}<br>` +
+    `引导问题：${(r.questions || []).join('；')}`;
+}
+function openReport(){ window.open(`/api/report?market=${market}&stock=${stock}`, '_blank'); }
+async function runSummary(){
+  const r = await (await fetch(`/api/summary?market=${market}&stock=${stock}`)).json();
+  if(!r.ok){ $('msg').textContent = r.message || '总结失败'; return; }
+  $('msg').textContent = `收益 ${(r.return_bps/100).toFixed(2)}%，波动 ${(r.volatility_bps/100).toFixed(2)}%，风险调整 ${r.risk_adjusted}，运气百分位 ${(r.luck_percentile||0).toFixed(0)}%；` + (r.review || []).join('；');
+}
+async function runReview(){
+  const r = await (await fetch(`/api/review?market=${market}&stock=${stock}`)).json();
+  $('msg').textContent = r.ok ? (r.flags || []).join('；') : (r.message || '复盘失败');
+}
+async function watch(action){ await post('/api/watchlist', {action, market, stock}); }
+async function setAlert(){
+  const value = Number($('alert-px').value);
+  const direction = $('alert-kind').value;
+  const body = {market, stock, direction};
+  if (direction.startsWith('change')) { body.threshold_bps = value; body.price = 0; }
+  else { body.price = value; }
+  await post('/api/alert', body);
+}
+function convert(direction){ post('/api/convert', {direction, amount: Number($('fx-amount').value)}); }
+
+(async () => {
+  const r = await (await fetch('/api/limitations')).json();
+  document.getElementById('limits').innerHTML = (r.limitations || []).map(item => `· ${item}`).join('<br>');
+})();
+
+refresh();
+</script>
+</body>
+</html>
