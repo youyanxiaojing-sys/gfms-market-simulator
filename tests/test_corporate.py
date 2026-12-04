@@ -59,10 +59,10 @@ def test_split_doubles_holdings_and_halves_reference_price() -> None:
     world.ledger.assert_invariants()
 
 
-def test_delisting_after_twenty_days_below_five_yuan() -> None:
+def test_delisting_after_thirty_days_below_two_yuan() -> None:
     world = make_world()
-    for index in range(20):
-        world._maybe_corporate_actions(date(2026, 3, 2), 400)
+    for index in range(30):
+        world._maybe_corporate_actions(date(2026, 3, 2), 100)
     assert world.delisted
     before = len(world.trades)
     digest = world.run_day(date(2026, 3, 2))

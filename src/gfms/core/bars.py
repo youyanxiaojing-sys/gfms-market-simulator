@@ -67,6 +67,7 @@ def daily_bars(trades: list[Trade] | tuple[Trade, ...], calendar: TradingCalenda
             current_day = day
             start_ms = calendar.open_ms(calendar.local_date(trade.ts))
             count = 0
+            volume = 0
         price = trade.price
         if count == 0:
             open_price = high = low = close = price

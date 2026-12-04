@@ -411,7 +411,7 @@ class MarketWorld:
         risk_gen = self.rng.ephemeral("world", "risk", day.isoformat())
         fear = max(-25, min(25, -self._last_return_bps // 20))
         # 已实现波动会抬高恐惧，这是波动聚集的结构性来源，不是外加噪声。
-        self.vol_memory_bps = (self.vol_memory_bps * 9 + abs(self._last_return_bps)) // 10
+        self.vol_memory_bps = (self.vol_memory_bps * 47 + abs(self._last_return_bps) * 3) // 50
         realized = min(60, self.vol_memory_bps // 4)
         self.risk = max(5, min(200, self.risk + self.risk_bias + (50 - self.risk) // 10
                                + fear + realized + int(risk_gen.integers(-10, 11))))
@@ -560,6 +560,8 @@ class MarketWorld:
                     visible_event_drift += effect
                 else:
                     visible_event_drift += effect // 4
+            # 单日事件冲击封顶：真实市场里涨停跌停之外很少有整日四百个基点的漂移
+            visible_event_drift = max(-200, min(200, visible_event_drift))
             network_drift = drift_bps - self.events.daily_drift_bps()
             # 传闻：注意力越低越容易信，澄清后情绪清零
             sentiment = self.rumor_sentiment_bps * max(0, 6 - agent.attention) // 3
@@ -570,13 +572,16 @@ class MarketWorld:
                 * (shock_bps + visible_event_drift + network_drift + self.exogenous_drift_bps)
                 // 10_000,
             )
+            # 基本面围绕长期锚慢速回归：没有这条，随机游走会让大量公司跌到退市线，
+            # 长跑样本被截断，典型事实统计也就失真了。
+            agent.fundamental += (FUNDAMENTAL_INITIAL - agent.fundamental) // 1_500
             if halted:
                 continue
             # 注意力随波动上升：高波动时代理更频繁地看盘下单，形成波动聚集的结构性反馈。
             extra = 2 if self.risk > 90 else (1 if self.risk > 50 else 0)
-            if self.vol_memory_bps > 120:
+            if self.vol_memory_bps > 60 or abs(self._last_return_bps) > 80:
                 extra += 1
-            for index in range(int(gate.integers(1, 4)) + extra):
+            for index in range(int(gate.integers(1, 3)) + extra):
                 start, end = windows[int(gate.integers(0, len(windows)))]
                 when = start + int(gate.integers(0, max(1, end - start)))
                 self.scheduler.schedule(
@@ -686,7 +691,8 @@ class MarketWorld:
         if not self.crowd_size or not self._crowd_keys:
             return
         gen = self.rng.ephemeral("crowd", "activation", day.isoformat())
-        mean = self.crowd_size * self.crowd_activation_bps * (50 + self.risk) // 1_000_000
+        mean = (self.crowd_size * self.crowd_activation_bps * (50 + self.risk)
+                * (100 + min(200, self.vol_memory_bps)) // 10_000_000_000)
         activated = int(gen.poisson(max(0.0, float(mean))))
         activated = min(activated, self.crowd_size)
         for index in range(activated):
@@ -697,6 +703,7 @@ class MarketWorld:
             tilt = max(-15, min(15, -self._last_return_bps // 30))
             side = "buy" if int(gen.integers(0, 100)) < 50 + tilt else "sell"
             qty = self.ruleset.lot_size * int(gen.integers(1, 4))
+
             offset = int(gen.integers(-6, 7)) * self.ruleset.tick_size
             self.scheduler.schedule(
                 when, Phase.ORDER, f"crowd#{day.isoformat()}#{index}", "crowd_order",
@@ -918,7 +925,10 @@ class MarketWorld:
 
         if agent.kind == "mm":
             # 库存控制型报价：价差随近期波动加宽，中间价按库存偏移，多头时整体下压。
-            spread = max(self.ruleset.tick_size, mid * (10 + min(60, (vol_bps + self.risk) // 2)) * self.mm_spread_pct // 1_000_000)
+            # 半价差按万分比：十个基点到三十五个基点，随波动与风险加宽但不再拉到上百点，
+            # 否则高波动日没人能成交，量价相关会被做成负数。
+            half_spread_bps = 10 + min(25, (vol_bps + self.risk) // 8)
+            spread = max(self.ruleset.tick_size, mid * half_spread_bps * self.mm_spread_pct // 1_000_000)
             inventory = (
                 self.ledger.balance(agent.sec_available)
                 + self.ledger.balance(agent.sec_pending)
@@ -927,7 +937,9 @@ class MarketWorld:
             base = max(1, agent.initial_shares)
             skew_bps = max(-100, min(100, (inventory - base) * 10_000 // base))
             center = mid * (10_000 - skew_bps) // 10_000
-            qty = self.ruleset.lot_size * 2
+            # 做市商保持基础挂单量；价差已经随波动走阔，不必再把量砍掉，
+            # 否则高波动日的成交量反而更低，量价相关会变成负数。
+            qty = self.ruleset.lot_size * max(1, 4 - self.vol_memory_bps // 150)
             bid = self._round_tick(max(low, center - spread))
             ask = self._round_tick(max(low, min(high, center + spread)))
             self.place_order(key, Side.BUY, qty, price=bid, client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:b", ts=ts, previous_close=mid)
@@ -936,9 +948,9 @@ class MarketWorld:
 
         gen = self.rng.ephemeral("agent", key, "order", day.isoformat(), f"i:{index}")
         is_market = int(gen.integers(0, 10)) == 0
-        qty = self.ruleset.lot_size * int(gen.integers(1, 6))
+        qty = self.ruleset.lot_size * int(gen.integers(2, 8))
         # 风险偏好越高，单笔仓位越大：这是波动聚集的资金面来源
-        qty *= 1 + min(4, self.risk // 55)
+        qty *= 1 + min(3, self.risk // 70) + min(14, self.vol_memory_bps // 50)
 
         if agent.kind == "trend":
             recent = self.closes[-5:]
@@ -1026,7 +1038,7 @@ class MarketWorld:
             # 杠杆投机者：波动升高时去杠杆卖出，与流动性收缩联动；平时顺趋势加仓。
             holdings = self.ledger.balance(agent.sec_available) + self.ledger.balance(agent.sec_pending)
             if self.vol_memory_bps > 90 and holdings > 0:
-                qty = self.ruleset.lot_size * 2
+                qty = self.ruleset.lot_size * max(1, 4 - self.vol_memory_bps // 150)
                 side = Side.SELL
                 price = self._round_tick(max(low, min(high, mid - mid * 30 // 10_000)))
                 self.place_order(agent.key, side, qty, price=price,
@@ -1040,7 +1052,7 @@ class MarketWorld:
             if abs(mid - average) * 10_000 < average * 800:
                 return
             side = Side.BUY if mid > average else Side.SELL
-            qty = self.ruleset.lot_size * 2
+            qty = self.ruleset.lot_size * max(1, 4 - self.vol_memory_bps // 150)
         elif agent.kind == "quant":
             # 量化：十日动量，信号不够强或随机跳过时不动手，仓位按目标波动率缩放。
             window = self.closes[-10:]
@@ -1053,7 +1065,9 @@ class MarketWorld:
             side = Side.BUY if deviation > 0 else Side.SELL
             qty = self.ruleset.lot_size * max(1, 120 // max(vol_bps, 1))
         else:
-            side = Side.BUY if int(gen.integers(0, 2)) == 0 else Side.SELL
+            # 噪声代理带一点短期反转，抵消放大仓位带来的动量
+            tilt = max(-10, min(10, -self._last_return_bps // 40))
+            side = Side.BUY if int(gen.integers(0, 100)) < 50 + tilt else Side.SELL
 
         # 只有价值型锚在基本面上，其余形态锚在当前市价，避免把价格系统性地拉回基本面。
         anchor = agent.fundamental if agent.kind == "value" else mid
@@ -1201,12 +1215,12 @@ class MarketWorld:
                     true_effect_bps=price // 2,
                 )
             )
-        # 退市：连续二十个交易日收盘价低于五元。
-        if price < 500:
+        # 退市：连续三十个交易日收盘价低于两元，只处理极端路径。
+        if price < 200:
             self._sub_price_days += 1
         else:
             self._sub_price_days = 0
-        if self._sub_price_days >= 20 and not self.delisted:
+        if self._sub_price_days >= 30 and not self.delisted:
             self.delisted = True
             for order in self.book.open_orders():
                 self.cancel_order(order.order_id, self.calendar.open_ms(day))

@@ -5,6 +5,7 @@ I8 单写者：所有世界状态修改都发生在服务线程里，HTTP 请求
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from datetime import date
@@ -41,6 +42,7 @@ from gfms.core.review import PlayerTrade, review
 from gfms.lab.market import MarketWorld
 from gfms.lab.multi import MultiMarket
 from gfms.lab.stockmarket import StockMarket
+from gfms.lab.classroom import buy_and_hold, luck_percentile, momentum, run_class
 
 PLAYER = "agent:000"
 DEFAULT_PORT = 8765
@@ -109,6 +111,9 @@ class Terminal:
         self.audit: list[dict[str, Any]] = []
         self.paused = False
         self.speed = 60
+        self.classroom_mode = False
+        self.teacher_key = "teacher"
+        self.seen_teacher = False
         self.cn.set_region_exposure("port", {"AAA": 100, "BBB": 30, "CCC": 60})
         self.cn.set_region_exposure("flood", {"AAA": 40, "BBB": 100, "CCC": 20})
         self.days = self.cn.worlds["AAA"].trading_dates(days)
@@ -601,6 +606,18 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             return {"ok": False, "message": str(exc)}
         return {"ok": True, **result}
 
+
+    def _audit(self, entry: dict[str, Any]) -> None:
+        """审计条目带哈希链，且管理员操作一并写入输入日志。"""
+        previous = self.audit[-1]["hash"] if self.audit else "0" * 64
+        body = json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256((previous + body).encode("utf-8")).hexdigest()
+        record = dict(entry)
+        record["prev"] = previous
+        record["hash"] = digest
+        self.audit.append(record)
+        self._log("admin", {"entry": entry})
+
     def _log(self, command: str, payload: dict[str, Any]) -> None:
         if self.store is None:
             return
@@ -658,12 +675,12 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 self.multi.run_day(self.days[self.cursor])
                 self.cursor += 1
             self.check_alerts()
-            self.audit.append({"kind": "time", "action": "jump", "days": jumped, "day": self.cursor})
+            self._audit({"kind": "time", "action": "jump", "days": jumped, "day": self.cursor})
             return {"ok": True, "message": f"向前跳转 {jumped} 个交易日",
                     "day": self.cursor, "finished": self.cursor >= len(self.days)}
         else:
             return {"ok": False, "message": "未知时间动作"}
-        self.audit.append({"kind": "time", "action": action, "day": self.cursor})
+        self._audit({"kind": "time", "action": action, "day": self.cursor})
         return {"ok": True, "message": f"时间控制：{action}"}
 
     def admin_fork(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -694,7 +711,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             "child_price": child.book.last_price(),
         })
         self.next_fork_id += 1
-        self.audit.append({"kind": "fork", "day": day, "preset": preset})
+        self._audit({"kind": "fork", "day": day, "preset": preset})
         return {"ok": True, "message": f"已分叉世界线 #{self.next_fork_id - 1}", "fork": self.forks[-1]}
 
     def admin_preset(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -704,7 +721,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             return {"ok": False, "message": "没有这个市场或预设"}
         world = self.multi.markets[key].market
         preset = apply_preset(world, name)
-        self.audit.append({"kind": "preset", "market": key, "preset": name, "day": self.cursor})
+        self._audit({"kind": "preset", "market": key, "preset": name, "day": self.cursor})
         return {"ok": True, "message": f"已切换到「{preset.name}」：{preset.description}", "preset": name}
 
     def admin_params(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -721,7 +738,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 world.event_rate_pct = max(0, min(300, int(payload["event_rate_pct"])))
             if "mm_spread_pct" in payload:
                 world.mm_spread_pct = max(25, min(400, int(payload["mm_spread_pct"])))
-            self.audit.append({"kind": "params", "market": key, "day": self.cursor})
+            self._audit({"kind": "params", "market": key, "day": self.cursor})
         return {
             "ok": True,
             "market": key,
@@ -740,12 +757,42 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         world = self.multi.markets[key].market
         if payload.get("action") == "clarify":
             world.clarify_rumor()
-            self.audit.append({"kind": "clarify", "market": key, "day": self.cursor})
+            self._audit({"kind": "clarify", "market": key, "day": self.cursor})
             return {"ok": True, "message": "已发布官方澄清"}
         effect = int(payload.get("effect_bps", -150))
         world.inject_rumor(effect)
-        self.audit.append({"kind": "rumor", "market": key, "effect_bps": effect, "day": self.cursor})
+        self._audit({"kind": "rumor", "market": key, "effect_bps": effect, "day": self.cursor})
         return {"ok": True, "message": f"已放出传闻，情绪冲击 {effect} 个基点"}
+
+
+    def classroom_scenarios(self) -> dict[str, Any]:
+        from gfms.content.scenarios import SCENARIOS
+        return {"ok": True, "scenarios": [
+            {"key": item.key, "name": item.name, "mechanism": item.mechanism,
+             "goal": item.learning_goal, "questions": list(item.questions)}
+            for item in SCENARIOS
+        ]}
+
+    def classroom_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        seed = int(payload.get("seed", 20_261_202))
+        days = max(10, min(250, int(payload.get("days", 60))))
+        names = payload.get("students") or ["学生甲", "学生乙"]
+        strategies = {"学生甲": buy_and_hold, "学生乙": momentum}
+        picked = {name: strategies.get(name, buy_and_hold) for name in names[:8]}
+        results = run_class(seed, days, picked)
+        rows = []
+        for name, result in results.items():
+            rows.append({
+                "name": name,
+                "return": round(result.total_return, 4),
+                "volatility": round(result.volatility, 4),
+                "risk_adjusted": round(result.risk_adjusted, 4),
+                "trades": result.trades,
+                "luck_percentile": round(luck_percentile(seed, days, result, samples=6), 1),
+            })
+        self._log("classroom", {"seed": seed, "days": days, "students": list(picked)})
+        return {"ok": True, "seed": seed, "days": days, "students": rows,
+                "note": "评分以风险调整后的表现为主，并显示运气百分位。"}
 
     def admin_sessions(self) -> dict[str, Any]:
         day = self.days[min(self.cursor, len(self.days) - 1)]
@@ -766,7 +813,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         region = str(payload.get("region", "port"))
         effect = int(payload.get("effect_bps", -300))
         applied = self.cn.inject_region_event(region, effect, self.cursor)
-        self.audit.append({"kind": "region", "region": region, "effect_bps": effect, "applied": applied,
+        self._audit({"kind": "region", "region": region, "effect_bps": effect, "applied": applied,
                            "day": self.cursor})
         return {"ok": True, "message": f"区域「{region}」冲击已注入，影响 {len(applied)} 只股票",
                 "applied": applied}
@@ -778,7 +825,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         days = max(5, min(250, int(payload.get("days", 60))))
         result = monte_carlo(seeds, days)
         returns = sorted(item["return"] for item in result["runs"])
-        self.audit.append({"kind": "batch", "seeds": seeds, "days": days, "day": self.cursor})
+        self._audit({"kind": "batch", "seeds": seeds, "days": days, "day": self.cursor})
         return {
             "ok": True,
             "seeds": seeds,
@@ -818,7 +865,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         if forced:
             world.intervention_count += 1
         world.events.active.append(instance)
-        self.audit.append({
+        self._audit({
             "kind": "inject",
             "market": key,
             "event_id": instance.event_id,
@@ -1014,6 +1061,38 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
 
 
 
+
+TEACHER_PAGE = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>GFMS 教师控制台</title>
+<style>body{background:#0b1220;color:#e2e8f0;font-family:"Microsoft YaHei",system-ui;margin:0;padding:20px}
+.card{background:#121a2b;border:1px solid #1f2b42;border-radius:10px;padding:14px;margin-bottom:12px}
+button,input,select{background:#0e1728;color:#e2e8f0;border:1px solid #1f2b42;border-radius:6px;padding:6px 10px;margin:2px}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px;border-bottom:1px dashed #1b2438;font-size:13px}
+.muted{color:#94a3b8;font-size:12px}</style></head><body>
+<h2>GFMS 教师控制台 <span class="muted">模拟世界 · 课堂模式</span></h2>
+<div class="card"><b>情景库</b><div id="scenarios" class="muted">加载中…</div></div>
+<div class="card">开课：
+种子 <input id="seed" type="number" value="20261202" style="width:130px">
+天数 <input id="days" type="number" value="60" style="width:70px">
+学生 <input id="students" type="text" value="学生甲,学生乙" style="width:220px">
+<button onclick="runClass()">运行课堂</button><span id="msg" class="muted"></span></div>
+<div class="card"><b>评分</b>（风险调整后表现，含运气百分位）
+<table><thead><tr><th>学生</th><th>收益</th><th>波动</th><th>风险调整</th><th>成交笔数</th><th>运气百分位</th></tr></thead>
+<tbody id="rows"></tbody></table></div>
+<script>
+async function get(path){const r=await fetch(path);return r.json();}
+async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json();}
+(async()=>{const d=await get('/api/classroom/scenarios');
+ document.getElementById('scenarios').innerHTML=d.scenarios.map(s=>`<div>· <b>${s.name}</b> —— ${s.mechanism}<br><span class="muted">目标：${s.goal}｜问题：${s.questions.join(' / ')}</span></div>`).join('');})();
+async function runClass(){
+ const seed=+document.getElementById('seed').value, days=+document.getElementById('days').value;
+ const students=document.getElementById('students').value.split(',').map(x=>x.trim()).filter(Boolean);
+ const d=await post('/api/classroom/run',{seed,days,students});
+ document.getElementById('msg').textContent=d.ok?'完成':d.message;
+ document.getElementById('rows').innerHTML=(d.students||[]).map(s=>`<tr><td>${s.name}</td><td>${(s.return*100).toFixed(2)}%</td><td>${(s.volatility*100).toFixed(2)}%</td><td>${s.risk_adjusted.toFixed(3)}</td><td>${s.trades}</td><td>${s.luck_percentile}%</td></tr>`).join('');
+}
+</script></body></html>"""
+
 ADMIN_PAGE = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>GFMS 管理控制台</title>
 <style>body{background:#0b1220;color:#e2e8f0;font-family:"Microsoft YaHei",system-ui;margin:0;padding:20px}
@@ -1158,6 +1237,8 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/admin":
             page = ADMIN_PAGE.replace("__STOCK_OPTIONS__", STOCK_OPTIONS)
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+        if parsed.path == "/teacher":
+            return self._send(200, TEACHER_PAGE.encode("utf-8"), "text/html; charset=utf-8")
         if parsed.path == "/api/events/stats":
             query = parse_qs(parsed.query)
             return self._json(
@@ -1195,6 +1276,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/sfc":
             world = self.terminal.multi.markets["CN:AAA"].market
             self._json({"ok": True, **world.sfc.summary()})
+            return
+        if parsed.path == "/api/classroom/scenarios":
+            self._json(self.terminal.classroom_scenarios())
             return
         if parsed.path == "/api/gold":
             world = self.terminal.multi.markets["CN:AAA"].market
@@ -1275,6 +1359,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/alert": self.terminal.set_alert,
             "/api/admin/time": self.terminal.admin_time,
             "/api/admin/boundary": self.terminal.advance_boundary,
+            "/api/classroom/run": self.terminal.classroom_run,
             "/api/admin/inject": self.terminal.admin_inject,
             "/api/admin/batch": self.terminal.admin_batch,
             "/api/admin/region": self.terminal.admin_region,

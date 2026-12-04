@@ -30,6 +30,9 @@
 | 最小交互终端 | 已验证（三只 A 股与美股切换、双币钱包、换汇、债券买卖、下单（限价/市价/IOC/FOK/双向止损，拒单原因具体到整手/报价/涨跌幅/资金/证券）撤单、日线与分钟线图、涨跌幅/振幅/成交量、自选与价格/涨跌幅提醒、盈亏统计、成交历史、教学情景面板、K线悬停详情与按日新闻、成交解释与传导时间轴标记、推进交易日；含浏览器测试） | `src/gfms/server/`、`tests/test_server.py`、`tests/test_terminal_ui.py` |
 | 代理异质性（噪声 / 趋势 / 价值 / 做市商 / 波动率目标） | 部分实现（五种形态已接入；做市商按库存与波动偏移报价；机构与量化代理未做） | `src/gfms/lab/market.py`、`tests/test_market.py` |
 | K 线与指数 | 已验证（逐笔成交聚合、本地日界、单资产指数） | `src/gfms/core/bars.py`、`tests/test_bars.py` |
+| 六部门 SFC 与银行信贷 | 已验证（家庭/企业/银行/政府/央行/国外六张资产负债表，信贷创造与销毁、部门支付、资金流矩阵，世界每日运行并校验） | `src/gfms/core/sfc.py`、`tests/test_sfc.py`、`/api/sfc` |
+| 多尺度反馈 | 已验证（融资季度、消费月度、成本周度三条滞后通道，写入因果日志） | `src/gfms/lab/market.py`、`tests/test_lags.py` |
+| 散户群体代理 | 部分实现（每市场可配 2000 人，泊松到达、只算被激活个体；资金与持股按池子共用八个账户） | `src/gfms/lab/market.py`、`tests/test_crowd.py` |
 | 上市公司与行业 | 已验证（四市场 30 家公司、8 个行业，终端与无头世界同构） | `src/gfms/content/universe.py`、`tests/test_universe.py` |
 | 黄金模型价格 | 已验证（实际利率、预期差、避险三通道；A12 两条相反路径） | `src/gfms/core/gold.py`、`tests/test_gold.py` |
 | 资产配置者（股 / 债 / 金 / 现金再平衡） | 部分实现（按风险在四类资产间调仓；黄金为模型价格） | `src/gfms/lab/market.py`、`src/gfms/core/gold.py`、`tests/test_alloc.py`、`tests/test_gold.py` |
@@ -57,16 +60,17 @@
 | 真值揭示 | 部分实现（潜变量与公布值对照、传闻真实影响、活跃事件真值；教学页面未单独做） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 传闻与澄清 | 部分实现（低可信传闻按注意力权重影响基本面，官方澄清清零；假消息真伪揭示未做） | `src/gfms/lab/market.py`、`tests/test_events.py` |
 | 代理注意力与新闻可见性 | 部分实现（注意力 2-5 级，低等级代理看不到高级事件；传播速度未做） | `src/gfms/lab/market.py`、`tests/test_events.py` |
-| 事件原型、生命周期与冲突校验 | 部分实现（82 个原型，覆盖五个等级与九种作用范围，带教学标签/条件/资源/通道/披露延迟/模板；生命周期四段、关系只有互斥） | `src/gfms/core/events.py`、`src/gfms/content/prototypes.py`、`tests/test_prototypes.py` |
+| 事件原型、生命周期与冲突校验 | 部分实现（82 个原型、五个等级、九种作用范围；一致性检查含前置条件/资源占用/停产矛盾/幅度校验，抽样与注入都走检查；强制注入带干预标记；生命周期四段、关系只有互斥） | `src/gfms/core/events.py`、`src/gfms/content/prototypes.py`、`tests/test_consistency.py` |
 | 事件频率统计 | 已验证（按等级计数、每日频率、一二级占比，/api/events/stats） | `src/gfms/core/eventstats.py`、`tests/test_eventstats.py` |
 | 新闻文本多变体与重复率 | 部分实现（核心三类各三套变体，按事件号确定性选；重复率接口） | `src/gfms/core/news.py`、`tests/test_events.py` |
 | 新闻披露 | 部分实现（来源类型、可信度、公布延迟；尚未接代理注意力） | `src/gfms/core/news.py`、`tests/test_events.py` |
-| 典型事实统计 | 部分实现（三十种子五个模拟年：三项接受带通过；杠杆效应 −0.039 方向正确但偏弱；量价相关仍弱） | `docs/evidence/research-report.txt`、`docs/REPORT-phase2-progress.md` |
+| 典型事实统计 | 部分实现（三十种子×1250 日完整口径：峰度 52.1、收益自相关 0.016、量价 +0.326 通过；平方收益自相关 0.041 未达 0.05；杠杆 −0.079 方向正确） | `docs/evidence/research-report.txt`、`docs/adr/ADR-0006-typical-facts-calibration.md` |
 | 性能基准 | 已验证（修复摘要平方级开销后，单种子五个模拟年约六秒） | `docs/REPORT-phase2-progress.md` |
 | 反事实归因（近似） | 部分实现（同种子重跑、禁用事件对比；快照分叉未做） | `src/gfms/lab/counterfactual.py`、`tests/test_counterfactual.py` |
 | 解释引擎（因果链） | 部分实现（成交级因果链：撮合、结算、事件、传导记录带日期与基点、宏观、披露；反事实归因未做） | `src/gfms/core/explain.py`、`tests/test_explain.py` |
 | 管理员命令行与控制台 | 部分实现（/admin 页面：暂停/继续/推进、事件注入带审计、四个混沌旋钮、四个混沌预设（平静/标准/动荡/极端压力）、区域冲击注入、批量实验、市场状态与不变量） | `src/gfms/server/app.py`、`scripts/admin.py`、`tests/test_server.py` |
 | 持续集成 | 已实现未验证（配置已写，未在 GitHub 上跑过） | `.github/workflows/ci.yml` |
+| 审计日志 | 已验证（管理员操作全部入输入日志，审计条目带哈希链） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 会话边界查询 | 已验证（列出开盘/午休/收盘时刻，标注当天是否处于盘中） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 盘中分段推进（多市场） | 已验证（共享账本的多股票市场分段与整日摘要逐日一致；终端可按上午收盘/下午开盘/收盘推进，盘中未走完时拒绝整日推进） | `src/gfms/lab/market.py`、`src/gfms/lab/multi.py`、`tests/test_intraday.py`、`tests/test_server.py` |
 | 集合竞价 / 涨跌停板撮合 | 部分实现（引擎级竞价通过、世界与终端开启；涨跌停状态识别与封板提示；封板排队撮合细节未做） | `src/gfms/core/matching.py`、`tests/test_matching.py` |
@@ -79,7 +83,7 @@
 | 全量验收汇总 | 已验证（A1–A22 全部真执行，22/22 通过，约 87 秒） | `scripts/acceptance.py`、`docs/evidence/acceptance.txt` |
 | 教学层门禁（A20） | 已验证（蝴蝶、蒙特卡洛、运气技能、反事实、情景复盘五项串跑，证据 teaching-gate.txt） | `scripts/teaching_gate.py` |
 | 情景运行器 | 已验证（十二个情景按配置跑通、结果与引导问题可查，/api/scenario） | `src/gfms/lab/scenario_run.py`、`tests/test_scenario_run.py` |
-| 教学工具与情景库 | 部分实现（蒙特卡洛、运气百分位、情景库、蝴蝶实验、课堂模式基础版；教师界面未做） | `src/gfms/lab/teaching.py`、`src/gfms/content/scenarios.py`、`tests/test_teaching.py` |
+| 教学工具与情景库 | 已验证（情景库、蒙特卡洛、运气百分位、蝴蝶实验；教师控制台 /teacher 可开课、跑课堂、出风险调整评分与运气百分位） | `src/gfms/lab/classroom.py`、`src/gfms/server/app.py`、`tests/test_server.py` |
 | 双端操作（A21） | 部分实现（桌面与手机宽度均可下单、撤单、推进；手机端截图人工核对） | `tests/test_terminal_ui.py` |
 | 世界线分叉 | 部分实现（历史快照分叉、可带预设扰动、原线不变、管理页可选日与预设并显示两边末价） | `src/gfms/lab/worldline.py`、`tests/test_worldline.py` |
 | 长期运行（A22） | 已验证（单种子十年、2500 个交易日、2872 笔成交，账本与价格无异常） | `tests/test_long_run.py` |

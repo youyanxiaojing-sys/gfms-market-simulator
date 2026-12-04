@@ -63,8 +63,16 @@ def run_seed(task: tuple[int, int]) -> tuple[int, dict[str, float]]:
     world = build(seed)
     world.run_days(days)
     bars = daily_bars(world.trades, world.calendar)
-    closes = [bar.close for bar in bars]
-    volumes = [bar.volume for bar in bars]
+    # 用收盘价序列计日：没有成交的交易日也要算进来（成交量记零），
+    # 否则统计样本会被“只在有成交的日子取收益”系统性截断。
+    closes = list(world.closes)
+    volume_by_day = {
+        world.calendar.local_date(bar.start_ms).isoformat(): bar.volume for bar in bars
+    }
+    volumes = [
+        volume_by_day.get(day.isoformat(), 0)
+        for day in world.trading_dates(len(closes))
+    ]
     return seed, typical_facts(closes, volumes)
 
 

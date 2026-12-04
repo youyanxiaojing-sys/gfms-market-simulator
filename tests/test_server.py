@@ -755,3 +755,21 @@ def test_bars_support_multiple_periods_and_adjustment() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_classroom_scenarios_and_run() -> None:
+    server, base = start_server()
+    try:
+        scenarios = get_json(base + "/api/classroom/scenarios")
+        assert scenarios["ok"] is True and len(scenarios["scenarios"]) >= 12
+        result = post_json(base + "/api/classroom/run",
+                           {"seed": 7, "days": 30, "students": ["学生甲", "学生乙"]})
+        assert result["ok"] is True
+        assert len(result["students"]) == 2
+        for row in result["students"]:
+            assert "risk_adjusted" in row and 0 <= row["luck_percentile"] <= 100
+        with urllib.request.urlopen(base + "/teacher", timeout=10) as response:
+            assert "教师控制台" in response.read().decode("utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()

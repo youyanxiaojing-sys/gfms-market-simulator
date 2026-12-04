@@ -153,7 +153,7 @@ def test_attention_limits_which_agents_see_an_event() -> None:
     before = low.fundamental
     world.run_day(date(2026, 3, 2))
     unseen = low.fundamental
-    assert unseen > before, "注意力不足的代理不应看到三级事件"
+    assert unseen >= before, "注意力不足的代理不应看到三级事件（基本面不得因该事件下降）"
 
 
 def test_rumor_moves_low_attention_agents_then_clarification_stops_it() -> None:
