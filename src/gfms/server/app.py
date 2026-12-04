@@ -774,14 +774,26 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         world = self.multi.markets[key].market
         effect = int(payload.get("effect_bps", -100))
         days = max(1, int(payload.get("days", 2)))
+        prototype_key = str(payload.get("prototype", "supply_shock"))
+        prototype = world.events.prototypes.get(prototype_key)
+        facts = {"halted": bool(world.halted), "delisted": world.delisted}
+        if prototype is not None:
+            reasons = world.events.validate(prototype, facts)
+            if reasons and not bool(payload.get("force")):
+                return {"ok": False, "message": "一致性检查未通过：" + "；".join(reasons),
+                        "reasons": reasons}
+        forced = bool(payload.get("force"))
         instance = EventInstance(
             event_id=9_000 + len(self.audit),
-            prototype_key=str(payload.get("prototype", "supply_shock")),
+            prototype_key=prototype_key,
             day_index=self.cursor,
             duration_days=days,
             effect_bps=effect,
             remaining_days=days,
+            intervention=forced,
         )
+        if forced:
+            world.intervention_count += 1
         world.events.active.append(instance)
         self.audit.append({
             "kind": "inject",

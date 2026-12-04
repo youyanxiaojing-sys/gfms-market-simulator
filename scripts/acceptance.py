@@ -169,8 +169,9 @@ def main() -> int:
     ew.register(EventPrototype("port_close", "t", 2, 100_000, conflicts=("port",)))
     ew.register(EventPrototype("port_recover", "t", 2, 100_000, conflicts=("port",)))
     spawned = ew.sample(lambda key, index: rs_seed(index), 0, 3)
-    rows.append(("A10 一致性", [event.prototype_key for event in spawned] == ["port_close"],
-                 "同一资源上的互斥事件被阻止"))
+    ok10, note10 = run_pytest("tests/test_consistency.py")
+    rows.append(("A10 一致性", [event.prototype_key for event in spawned] == ["port_close"] and ok10,
+                 "互斥、资源占用与停产矛盾被阻止；强制注入带标记（" + note10 + "）"))
 
     # A11 价格冲击：大单扫档，小单只吃一档。
     book = OrderBook()
@@ -191,8 +192,8 @@ def main() -> int:
     rows.append(("A13 跨市场传导", ok, note))
 
     # A14 金融与实体反馈：政策利率传导基本面。
-    ok, note = run_pytest("tests/test_macro.py")
-    rows.append(("A14 金融实体反馈", ok, note))
+    ok, note = run_pytest("tests/test_macro.py", "tests/test_lags.py")
+    rows.append(("A14 金融实体反馈", ok, note + "；含多尺度滞后通道"))
 
     # A15 资金联动：高风险下配置者减持股票。
     wa = world(seed=11, agent_kinds=("alloc", "noise", "noise", "noise"), extra_lev=0, extra_alloc=0)

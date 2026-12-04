@@ -57,6 +57,7 @@ class EventInstance:
     target: str = "market"
     severity_pct: int = 100
     recovery_left: int = 0
+    intervention: bool = False  # 管理员强制注入，进入实验元数据
 
     def current_effect_bps(self) -> int:
         base = self.effect_bps * self.severity_pct // 100
@@ -94,6 +95,7 @@ class EventWorld:
     active: list[EventInstance] = field(default_factory=list)
     _next_id: int = 1
     _active_tags: set[str] = field(default_factory=set)
+    _active_resources: set[str] = field(default_factory=set)
 
     def register(self, prototype: EventPrototype) -> None:
         self.prototypes[prototype.key] = prototype
@@ -101,12 +103,36 @@ class EventWorld:
     def conflicts_with_active(self, prototype: EventPrototype) -> bool:
         return any(tag in self._active_tags for tag in prototype.conflicts)
 
-    def sample(self, rng_for, day_index: int, month: int, modifier_pct: int = 100) -> list[EventInstance]:
+    def validate(self, prototype: EventPrototype, facts: dict[str, bool] | None = None) -> list[str]:
+        """事件提交前的一致性检查：时间、对象状态、资源占用、前置条件、经济逻辑底线。"""
+        reasons: list[str] = []
+        facts = facts or {}
+        for condition in prototype.conditions:
+            wanted = True
+            name = condition
+            if condition.startswith("not_"):
+                wanted, name = False, condition[4:]
+            if name in facts and bool(facts[name]) is not wanted:
+                reasons.append(f"前置条件不满足：{condition}")
+        for resource in prototype.resources:
+            if resource in self._active_resources:
+                reasons.append(f"资源占用冲突：{resource}")
+        if any(tag in self._active_tags for tag in prototype.conflicts):
+            reasons.append("与持续事件互斥")
+        if facts.get("halted") and max(prototype.effect_bps) > 0:
+            reasons.append("工厂已停产，不能出现正向扩产事件")
+        low, high = prototype.effect_bps
+        if high < low or abs(low) > 1_000 or abs(high) > 1_000:
+            reasons.append("效果幅度越界")
+        return reasons
+
+    def sample(self, rng_for, day_index: int, month: int, modifier_pct: int = 100,
+               facts: dict[str, bool] | None = None) -> list[EventInstance]:
         """按日抽样。rng_for(prototype_key, day_index) 必须返回确定性的整数生成器。"""
         spawned: list[EventInstance] = []
         for key in sorted(self.prototypes):
             prototype = self.prototypes[key]
-            if self.conflicts_with_active(prototype):
+            if self.validate(prototype, facts):
                 continue
             draw = int(rng_for(key, day_index).integers(0, 100_000))
             if draw >= prototype.risk_per_100k(month, modifier_pct):
@@ -126,6 +152,7 @@ class EventWorld:
             self._next_id += 1
             self.active.append(instance)
             self._active_tags.update(prototype.conflicts)
+            self._active_resources.update(prototype.resources)
             spawned.append(instance)
         return spawned
 
@@ -137,5 +164,9 @@ class EventWorld:
             event.advance()
         self.active = [e for e in self.active if e.lifecycle is not Lifecycle.ENDED]
         self._active_tags = set()
+        self._active_resources = set()
         for event in self.active:
-            self._active_tags.update(self.prototypes[event.prototype_key].conflicts)
+            prototype = self.prototypes.get(event.prototype_key)
+            if prototype is not None:
+                self._active_tags.update(prototype.conflicts)
+                self._active_resources.update(prototype.resources)

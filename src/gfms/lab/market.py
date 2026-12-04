@@ -251,6 +251,9 @@ class MarketWorld:
         self._earnings_drift_bps = 0
         self.delisted = False
         self._sub_price_days = 0
+        self.intervention_count = 0  # 管理员强制注入的次数，进入实验元数据
+        # 多尺度反馈：金融冲击经过不同滞后才进入实体经济（任务书 5.5 / A14）。
+        self._lagged: list[tuple[int, str, int]] = []
 
         sec_unit = f"SEC:{stock}"
         self._issuer = self.ledger.create_account("issuer", AccountType.EQUITY, sec_unit, "发行在外股份", True)
@@ -441,6 +444,7 @@ class MarketWorld:
                 self._day_index,
                 day.month,
                 (100 + self.risk // 4) * self.event_rate_pct // 100,
+                facts={"halted": bool(getattr(self, "halted", False)), "delisted": self.delisted},
             )
             if event.prototype_key not in self.disabled_prototypes
         ]
@@ -480,6 +484,14 @@ class MarketWorld:
             30,
         )
         drift_bps += macro_drift
+        due = [item for item in self._lagged if item[0] <= self._day_index]
+        self._lagged = [item for item in self._lagged if item[0] > self._day_index]
+        for _due_day, channel, amount in due:
+            drift_bps += amount
+            self.causal_log.append({
+                "day": self._day_index, "source": f"lagged:{channel}", "target": "market",
+                "amount": amount,
+            })
         drift_bps += self._earnings_drift_bps
         self._earnings_drift_bps = self._earnings_drift_bps * 3 // 4
         self.rumor_sentiment_bps = self.rumor_sentiment_bps * 1 // 2
@@ -540,6 +552,7 @@ class MarketWorld:
                     {"agent": key, "index": index, "band": band, "day": day.isoformat()},
                 )
 
+        self._schedule_feedback()
         close_ms = max(end for _, end in windows)
         self._day_state = {
             "day": day,
@@ -547,6 +560,29 @@ class MarketWorld:
             "previous_close": previous_close,
         }
         return close_ms
+
+
+    def queue_feedback(self, channel: str, amount_bps: int, lag_days: int) -> None:
+        """把一次金融冲击排进实体经济通道，按各自时间尺度延迟生效。"""
+        self._lagged.append((self._day_index + max(1, int(lag_days)), channel, int(amount_bps)))
+
+    def _schedule_feedback(self) -> None:
+        channels = {channel for _day, channel, _amount in self._lagged}
+        if len(self.closes) >= 61:
+            ret60 = (self.closes[-1] - self.closes[-61]) * 10_000 // max(1, self.closes[-61])
+            if ret60 <= -800 and "financing" not in channels:
+                # 股价深跌传导到融资与投资，季度尺度。
+                self.queue_feedback("financing", max(-40, max(-120, ret60 // 40)), 60)
+        if len(self.closes) >= 21:
+            ret20 = (self.closes[-1] - self.closes[-21]) * 10_000 // max(1, self.closes[-21])
+            if ret20 <= -400 and "consumption" not in channels:
+                # 财富效应传导到消费，月度尺度。
+                self.queue_feedback("consumption", max(-25, max(-60, ret20 // 60)), 20)
+        if self.events.active and "cost" not in channels:
+            energy = sum(e.current_effect_bps() for e in self.events.active
+                         if e.prototype_key in ("energy_spike", "oil_supply_cut", "energy_crisis"))
+            if energy:
+                self.queue_feedback("cost", energy // 10, 5)
 
     def _pump(self, until_ms: int) -> None:
         day = self._day_state["day"]
@@ -1356,6 +1392,7 @@ class MarketWorld:
             "fundamentals": {key: self._agents[key].fundamental for key in sorted(self._agents)},
             "bond_price": self.bond.price(),
             "gold_price": self.gold.price_cents,
+            "interventions": self.intervention_count,
             "news_count": len(self.news),
             "rng": self.rng.light_state(),
         }

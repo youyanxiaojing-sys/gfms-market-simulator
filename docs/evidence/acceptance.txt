@@ -1,8 +1,8 @@
 GFMS 全量验收汇总
-生成时间：2026-12-04 21:40:47
+生成时间：2026-12-04 22:47:34
 
-通过  A1 完整交易：tests/test_market.py::test_a1_player_buys_partially_cancels_and_sells（0.8s）
-通过  A2 撮合百万条差分：tests/test_differential.py::test_differential_one_million_commands（60.6s）
+通过  A1 完整交易：tests/test_market.py::test_a1_player_buys_partially_cancels_and_sells（0.9s）
+通过  A2 撮合百万条差分：tests/test_differential.py::test_differential_one_million_commands（60.5s）
 通过  A3 账本守恒：30 个模拟日，货币与证券总额均为零
 通过  A4 无头自主运行：10 个模拟日，价格与成交持续产生
 通过  A5 时间控制：暂停/变速/单步/跳转与连续运行摘要一致
@@ -10,18 +10,18 @@ GFMS 全量验收汇总
 通过  A7 确定性：两个独立进程逐日摘要相同，换种子后分歧
 通过  A8 因果链：抽样 100 笔成交，全部可追溯
 通过  A9 事件效果：供给冲击使基本面下行，因果日志记录活跃事件漂移
-通过  A10 一致性：同一资源上的互斥事件被阻止
+通过  A10 一致性：互斥、资源占用与停产矛盾被阻止；强制注入带标记（tests/test_consistency.py（0.9s））
 通过  A11 玩家冲击：小单只吃第一档，大单扫档推高成交价
 通过  A12 多因素结果：tests/test_gold.py（0.8s）
 通过  A13 跨市场传导：tests/test_multi.py（1.0s）
-通过  A14 金融实体反馈：tests/test_macro.py（0.9s）
+通过  A14 金融实体反馈：tests/test_macro.py, tests/test_lags.py（0.9s）；含多尺度滞后通道
 通过  A15 资金联动：高风险下配置者减持股票
 通过  A16 混沌：一个基点扰动后分叉，最大价差 877 个基点，末日价差 33
 通过  A17 离线：tests/test_offline.py（0.8s）
-通过  A18 恢复：tests/test_crash_recovery.py（1.1s）
+通过  A18 恢复：tests/test_crash_recovery.py（1.2s）
 通过  A19 对照实验：tests/test_experiment.py（2.2s）
-通过  A20 教学功能：scripts/teaching_gate.py（7.7s）
-通过  A21 双端：tests/test_terminal_ui.py（5.4s）
-通过  A22 长跑：tests/test_long_run.py（7.0s）
+通过  A20 教学功能：scripts/teaching_gate.py（7.8s）
+通过  A21 双端：tests/test_terminal_ui.py（5.7s）
+通过  A22 长跑：tests/test_long_run.py（6.6s）
 
-通过 22/22，耗时 89.4 秒
+通过 22/22，耗时 90.5 秒
