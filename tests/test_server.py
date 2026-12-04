@@ -737,3 +737,21 @@ def test_pause_blocks_step_and_jump_forward_advances_days() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_bars_support_multiple_periods_and_adjustment() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(3):
+            post_json(base + "/api/step", {})
+        for period in ("1m", "5m", "15m", "60m", "day"):
+            data = get_json(base + f"/api/bars?market=CN&stock=AAA&period={period}")
+            assert data["ok"] is True, period
+            assert isinstance(data["bars"], list)
+        raw = get_json(base + "/api/bars?market=CN&stock=AAA&period=day&adjust=none")
+        backward = get_json(base + "/api/bars?market=CN&stock=AAA&period=day&adjust=backward")
+        assert len(raw["bars"]) == len(backward["bars"])
+        assert backward["bars"] and backward["bars"][-1]["close"] > 0
+    finally:
+        server.shutdown()
+        server.server_close()

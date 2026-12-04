@@ -36,6 +36,7 @@ def aggregate(trades: list[Trade] | tuple[Trade, ...], period_ms: int) -> list[B
         if start != current_start:
             bars.append(Bar(current_start, open_price, high, low, close, volume, count))
             current_start = start
+            volume = count = 0
         price = trade.price
         if count == 0:
             open_price = high = low = close = price

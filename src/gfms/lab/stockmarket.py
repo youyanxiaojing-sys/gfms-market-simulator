@@ -30,6 +30,7 @@ class StockMarket:
         exclude_from_auto: tuple[str, ...] = (),
         opening_auction: bool = False,
         industries: dict[str, str] | None = None,
+        float_ratios: dict[str, int] | None = None,
     ) -> None:
         self.ledger = Ledger()
         self.cash_accounts: dict[str, int] = {}
@@ -51,6 +52,8 @@ class StockMarket:
 
         self.graph = InfluenceGraph()
         self.industries = dict(industries or {stock: "综合" for stock in stocks})
+        # 自由流通比例（百分比）。指数按自由流通市值加权，而不是等权。
+        self.float_ratios = dict(float_ratios or {stock: 100 for stock in stocks})
         self.industry_edges: list[tuple[str, str, int, int]] = []  # 源行业, 目标行业, 弹性%, 滞后天数
         self.region_exposure: dict[str, dict[str, int]] = {}  # 区域 -> 股票 -> 暴露百分比
         self._pending: dict[int, dict[str, int]] = {}
@@ -82,16 +85,27 @@ class StockMarket:
     def industry_members(self, industry: str) -> tuple[str, ...]:
         return tuple(stock for stock in self.stocks() if self.industries.get(stock) == industry)
 
+    def _float_cap(self, world) -> int:
+        shares = world.total_shares
+        ratio = max(1, min(100, self.float_ratios.get(world.stock, 100)))
+        return max(1, (world.closes[0] if world.closes else 10_000) * shares * ratio // 100)
+
     def industry_index(self, industry: str) -> list[int]:
-        members = [self.worlds[stock] for stock in self.industry_members(industry)]
-        length = min((len(world.closes) for world in members), default=0)
-        if not length:
+        stocks = [stock for stock in self.industry_members(industry) if self.worlds[stock].closes]
+        if not stocks:
             return []
-        anchors = [world.closes[0] for world in members]
-        return [
-            sum(1_000 * world.closes[day] // max(1, anchor) for world, anchor in zip(members, anchors)) // len(members)
-            for day in range(length)
-        ]
+        worlds = [self.worlds[stock] for stock in stocks]
+        length = min(len(world.closes) for world in worlds)
+        caps = [self._float_cap(world) for world in worlds]
+        total_cap = sum(caps) or 1
+        output = []
+        for day in range(length):
+            weight_sum = 0
+            for world, cap in zip(worlds, caps):
+                anchor = world.closes[0]
+                weight_sum += 1_000 * world.closes[day] * cap // max(1, anchor)
+            output.append(weight_sum // total_cap)
+        return output
 
     def set_region_exposure(self, region: str, exposure: dict[str, int]) -> None:
         self.region_exposure[region] = dict(exposure)
@@ -166,16 +180,21 @@ class StockMarket:
         return [self.run_day(day) for day in primary.trading_dates(count)]
 
     def index(self) -> list[int]:
-        """按市值加权合成市场指数，首日归一为 1000。"""
-        closes = {stock: world.closes for stock, world in self.worlds.items()}
-        length = min((len(item) for item in closes.values()), default=0)
-        if not length:
+        """自由流通市值加权指数，首日归一为 1000。"""
+        worlds = [world for world in self.worlds.values() if world.closes]
+        if not worlds:
             return []
-        anchors = {stock: item[0] for stock, item in closes.items()}
-        return [
-            sum(1_000 * closes[stock][day] // max(1, anchors[stock]) for stock in closes) // len(closes)
-            for day in range(length)
-        ]
+        length = min(len(world.closes) for world in worlds)
+        caps = [self._float_cap(world) for world in worlds]
+        total_cap = sum(caps) or 1
+        output = []
+        for day in range(length):
+            weight_sum = 0
+            for world, cap in zip(worlds, caps):
+                anchor = world.closes[0]
+                weight_sum += 1_000 * world.closes[day] * cap // max(1, anchor)
+            output.append(weight_sum // total_cap)
+        return output
 
     def ledger_totals(self) -> dict[str, int]:
         return self.ledger.unit_totals()

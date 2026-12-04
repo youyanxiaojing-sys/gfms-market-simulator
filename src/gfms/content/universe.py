@@ -34,6 +34,17 @@ MARKET_META = {
 }
 
 
+# 自由流通比例（百分比）：虚构数据，保证每家有差异且可复现。
+FLOAT_RATIO: dict[str, int] = {
+    stock: 55 + (index * 7) % 40
+    for index, stock in enumerate(stock for stocks in MARKETS.values() for stock in stocks)
+}
+
+
+def float_ratios_for(market: str) -> dict[str, int]:
+    return {stock: FLOAT_RATIO[stock] for stock in MARKETS[market]}
+
+
 def industries_for(market: str) -> dict[str, str]:
     return {stock: INDUSTRY_OF[stock] for stock in MARKETS[market]}
 

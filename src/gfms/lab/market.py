@@ -193,6 +193,7 @@ class MarketWorld:
         self.calendar = calendar
         self.start_date = start_date
         self.stock = stock
+        self.total_shares = int(total_shares)
         self.clock = Clock(0)
         self.rng = StreamRegistry(self.seed)
         self.ledger = ledger if ledger is not None else Ledger()
@@ -252,6 +253,8 @@ class MarketWorld:
         self.delisted = False
         self._sub_price_days = 0
         self.intervention_count = 0  # 管理员强制注入的次数，进入实验元数据
+        # 复权事件：(日序号, 拆股倍数)。后复权乘历史，前复权除未来。
+        self.adjust_events: list[tuple[int, int]] = []
         # 多尺度反馈：金融冲击经过不同滞后才进入实体经济（任务书 5.5 / A14）。
         self._lagged: list[tuple[int, str, int]] = []
 
@@ -984,6 +987,38 @@ class MarketWorld:
                     previous_close=mid,
                 )
 
+    def adjusted_closes(self, mode: str = "none") -> list[int]:
+        """三种口径：none 不复权、backward 后复权、forward 前复权。"""
+        if mode not in ("none", "backward", "forward"):
+            raise ValueError(f"未知复权口径：{mode}")
+        if mode == "none" or not self.adjust_events:
+            return list(self.closes)
+        output = list(self.closes)
+        for day_index, factor in self.adjust_events:
+            if factor <= 0:
+                continue
+            if mode == "backward":
+                for index in range(min(day_index, len(output))):
+                    output[index] = output[index] * factor
+            else:
+                for index in range(min(day_index, len(output)), len(output)):
+                    output[index] = output[index] // factor
+        return output
+
+    def adjust_price(self, day_index: int, price: int, mode: str = "none") -> int:
+        """把某一天的价格换算到指定复权口径。"""
+        if mode == "none" or not self.adjust_events:
+            return price
+        output = price
+        for split_day, factor in self.adjust_events:
+            if factor <= 0:
+                continue
+            if mode == "backward" and day_index < split_day:
+                output *= factor
+            elif mode == "forward" and day_index >= split_day:
+                output //= factor
+        return output
+
     def _maybe_corporate_actions(self, day: date, price: int) -> None:
         # 拆股：价格过高时按二比一拆分，持仓翻倍、参考价减半，撤掉全部挂单。
         if price >= 50_000:
@@ -1001,6 +1036,7 @@ class MarketWorld:
                             idempotency_key=f"split:{day.isoformat()}:{agent.key}:{tag}",
                         )
             self.book.apply_corporate_action_price(price // 2)
+            self.adjust_events.append((self._day_index, 2))
             self.news.append(
                 Disclosure(
                     event_id=-(len(self.news) + 1),
@@ -1393,6 +1429,7 @@ class MarketWorld:
             "bond_price": self.bond.price(),
             "gold_price": self.gold.price_cents,
             "interventions": self.intervention_count,
+            "adjust_events": list(self.adjust_events),
             "news_count": len(self.news),
             "rng": self.rng.light_state(),
         }

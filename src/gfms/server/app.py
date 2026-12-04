@@ -26,6 +26,7 @@ from gfms.core.stats import typical_facts
 from gfms.content.holidays import HOLIDAYS_2026
 from gfms.content.universe import (
     INDUSTRIES,
+    float_ratios_for,
     MARKETS as UNIVERSE_MARKETS,
     MARKET_META,
     industries_for,
@@ -69,6 +70,7 @@ class Terminal:
                 exclude_from_auto=(PLAYER,),
                 opening_auction=True,
                 industries=industries_for(market_key),
+                float_ratios=float_ratios_for(market_key),
             )
         self.cn = self.markets["CN"]
         self.us = self.markets["US"].worlds["USX"]
@@ -549,15 +551,34 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             return {"ok": False, "message": "没有这个行业"}
         return {"ok": True, "name": name, "members": list(members), "index": self.cn.industry_index(name)}
 
-    def bars(self, market: str, stock: str, period: str = "day") -> dict[str, Any]:
+    def bars(self, market: str, stock: str, period: str = "day", adjust: str = "none") -> dict[str, Any]:
         key = self.key(market, stock)
         if key is None:
             return {"ok": False, "message": "没有这个市场或股票"}
         world = self.multi.markets[key].market
-        if period == "minute":
-            bars = aggregate(world.trades, 60_000)[-240:]
+        periods = {"1m": 60_000, "minute": 60_000, "5m": 300_000,
+                   "15m": 900_000, "60m": 3_600_000}
+        if period in periods:
+            bars = aggregate(world.trades, periods[period])[-240:]
         else:
             bars = daily_bars(world.trades, world.calendar)
+        if adjust not in ("none", "forward", "backward"):
+            adjust = "none"
+        if adjust != "none" and period not in periods:
+            day_indices = {day.isoformat(): index for index, day in enumerate(self.days)}
+            converted = []
+            for bar in bars:
+                key_date = world.calendar.local_date(bar.start_ms).isoformat()
+                factor_day = day_indices.get(key_date, 0)
+                converted.append(type(bar)(
+                    bar.start_ms,
+                    world.adjust_price(factor_day, bar.open, adjust),
+                    world.adjust_price(factor_day, bar.high, adjust),
+                    world.adjust_price(factor_day, bar.low, adjust),
+                    world.adjust_price(factor_day, bar.close, adjust),
+                    bar.volume, bar.trades,
+                ))
+            bars = converted
         return {
             "ok": True,
             "bars": [
