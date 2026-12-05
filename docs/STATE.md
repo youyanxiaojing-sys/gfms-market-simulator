@@ -60,7 +60,7 @@
 | 真值揭示 | 部分实现（潜变量与公布值对照、传闻真实影响、活跃事件真值；教学页面未单独做） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 传闻与澄清 | 部分实现（低可信传闻按注意力权重影响基本面，官方澄清清零；假消息真伪揭示未做） | `src/gfms/lab/market.py`、`tests/test_events.py` |
 | 代理注意力与新闻可见性 | 部分实现（注意力 2-5 级，低等级代理看不到高级事件；传播速度未做） | `src/gfms/lab/market.py`、`tests/test_events.py` |
-| 事件原型、生命周期与冲突校验 | 部分实现（82 个原型、五个等级、九种作用范围；一致性检查含前置条件/资源占用/停产矛盾/幅度校验，抽样与注入都走检查；强制注入带干预标记；生命周期四段、关系只有互斥） | `src/gfms/core/events.py`、`src/gfms/content/prototypes.py`、`tests/test_consistency.py` |
+| 事件原型、生命周期与冲突校验 | 部分实现（82 个原型、五级九种范围；一致性检查；一级泊松多条、高等级事件按概率触发后续事件（自激）、有界重尾幅度；生命周期四段、关系实现互斥与触发两类） | `src/gfms/core/events.py`、`src/gfms/content/prototypes.py`、`tests/test_consistency.py` |
 | 事件频率统计 | 已验证（按等级计数、每日频率、一二级占比，/api/events/stats） | `src/gfms/core/eventstats.py`、`tests/test_eventstats.py` |
 | 事件频率量级 | 已验证（一级事件按泊松计数，实测约每日三十条，一二级占 99% 以上） | `src/gfms/core/events.py`、`tests/test_frequency.py` |
 | 冰山单 | 已验证（父单拆子单，盘口只见露出量，成交后自动补单） | `src/gfms/lab/market.py`、`tests/test_iceberg.py` |

@@ -96,6 +96,7 @@ class EventWorld:
     _next_id: int = 1
     _active_tags: set[str] = field(default_factory=set)
     _active_resources: set[str] = field(default_factory=set)
+    _scheduled: list[tuple[int, str]] = field(default_factory=list)  # 自激：待触发的后续事件
 
     def register(self, prototype: EventPrototype) -> None:
         self.prototypes[prototype.key] = prototype
@@ -135,6 +136,23 @@ class EventWorld:
             if self.validate(prototype, facts):
                 continue
             generator = rng_for(key, day_index)
+            # 自激：高等级事件按概率在未来几天触发自己声明的后续事件（余震、传染、连锁）
+            due = [item for item in self._scheduled if item[0] <= day_index]
+            self._scheduled = [item for item in self._scheduled if item[0] > day_index]
+            for _due_day, follow_key in due:
+                follow = self.prototypes.get(follow_key)
+                if follow is None or self.validate(follow, facts):
+                    continue
+                instance = EventInstance(
+                    event_id=self._next_id, prototype_key=follow_key, day_index=day_index,
+                    duration_days=follow.duration_days[0],
+                    effect_bps=follow.effect_bps[0], remaining_days=follow.duration_days[0],
+                )
+                self._next_id += 1
+                self.active.append(instance)
+                self._active_tags.update(follow.conflicts)
+                self._active_resources.update(follow.resources)
+                spawned.append(instance)
             rate = prototype.risk_per_100k(month, modifier_pct)
             if prototype.level == 1:
                 # 一级微事件按泊松计数，允许一天内发生多条，
@@ -146,7 +164,17 @@ class EventWorld:
                 low, high = prototype.duration_days
                 duration = int(generator.integers(low, high + 1))
                 effect_low, effect_high = prototype.effect_bps
-                effect = int(generator.integers(effect_low, effect_high + 1))
+                # 有界重尾：九成落在正常区间，一成取接近极端的一侧，形成偶发大冲击
+                draw = int(generator.integers(0, 100))
+                if draw < 10:
+                    if effect_high <= 0:
+                        effect = effect_low       # 极端负向
+                    elif effect_low >= 0:
+                        effect = effect_high      # 极端正向
+                    else:
+                        effect = effect_low if int(generator.integers(0, 2)) == 0 else effect_high
+                else:
+                    effect = int(generator.integers(effect_low, effect_high + 1))
                 instance = EventInstance(
                     event_id=self._next_id,
                     prototype_key=key,
@@ -160,6 +188,10 @@ class EventWorld:
                 self._active_tags.update(prototype.conflicts)
                 self._active_resources.update(prototype.resources)
                 spawned.append(instance)
+                if prototype.level >= 3 and prototype.followups:
+                    for follow_key in prototype.followups:
+                        if int(generator.integers(0, 100)) < 25:
+                            self._scheduled.append((day_index + int(generator.integers(1, 4)), follow_key))
         return spawned
 
     def daily_drift_bps(self) -> int:
