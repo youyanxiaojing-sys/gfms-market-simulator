@@ -41,7 +41,7 @@
   .layout{display:grid;grid-template-columns:250px minmax(0,1fr) 330px;gap:14px;align-items:start}
   .col{display:flex;flex-direction:column;gap:12px;min-width:0}
   .card{background:linear-gradient(180deg,#0e1520,#0c121b);border:1px solid #223049;border-radius:4px;
-    padding:0 0 10px;box-shadow:0 1px 0 #ffffff08 inset, 0 2px 10px #00000055;overflow:hidden}
+    padding:0 0 10px;box-shadow:0 1px 0 #ffffff08 inset, 0 2px 10px #00000055}
   .card > *:not(.panel-title){margin-left:12px;margin-right:12px}
   .card > svg{width:calc(100% - 24px) !important}
   .card table{width:calc(100% - 24px)}
@@ -99,13 +99,32 @@
   .quick-row{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;grid-column:1 / -1}
   .quick-row button{padding:4px;font-size:11px;color:var(--muted)}
   .estimate{font-family:var(--mono);font-size:11.5px;color:var(--muted);margin-top:6px;text-align:right}
+
+  [data-tip]{position:relative}
+  [data-tip]:hover::after{content:attr(data-tip);position:absolute;left:50%;top:calc(100% + 6px);
+    transform:translateX(-50%);width:270px;background:#0f1a2a;border:1px solid #33507a;color:#e6eefc;
+    font-size:11.5px;line-height:1.55;padding:8px 10px;border-radius:4px;z-index:80;
+    text-transform:none;letter-spacing:0;white-space:normal;pointer-events:none;box-shadow:0 8px 24px #000000aa}
+  .info-badge{display:inline-flex;width:15px;height:15px;border-radius:50%;border:1px solid #3b5578;
+    color:#9fc4ff;align-items:center;justify-content:center;font-size:10px;cursor:pointer;margin-left:6px}
+  .info-badge:hover{background:#1a2839}
+  #info-modal{position:fixed;inset:0;z-index:90;display:none;align-items:center;justify-content:center;background:#000000b0}
+  #info-modal.open{display:flex}
+  #info-modal .box{width:min(560px,92vw);background:#0b1220;border:1px solid #2a3b56;border-radius:6px;
+    padding:16px 18px;box-shadow:0 24px 60px #000}
+  #info-modal h3{margin:0 0 10px;font-size:14px;color:#eef3fb}
+  #info-modal p{margin:0 0 8px;font-size:13px;line-height:1.75;color:#cfd8e6}
+  #info-modal button{margin-top:6px}
   /* 页面内控制台 */
   #console-toggle{position:fixed;top:10px;right:12px;z-index:40;background:var(--accent);
     color:#0b0b0b;border-color:var(--accent);font-weight:700;letter-spacing:.12em;padding:6px 14px}
-  #console-drawer{position:fixed;top:0;right:0;height:100vh;width:390px;max-width:92vw;z-index:50;
-    background:#0a0f17;border-left:1px solid var(--line);box-shadow:-20px 0 40px #000000aa;
-    transform:translateX(102%);transition:transform .22s ease;overflow:auto;padding:14px 14px 40px}
-  #console-drawer.open{transform:translateX(0)}
+  #console-drawer{position:fixed;inset:0;z-index:50;display:none;align-items:center;justify-content:center;
+    background:#000000b0;backdrop-filter:blur(2px)}
+  #console-drawer.open{display:flex}
+  .drawer-panel{width:min(940px,94vw);max-height:88vh;overflow:auto;padding:16px 18px 26px;
+    background:#0a0f17;border:1px solid #2a3b56;border-radius:6px;box-shadow:0 24px 60px #000000cc}
+  .drawer-columns{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  @media(max-width:760px){.drawer-columns{grid-template-columns:1fr}}
   .drawer-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
   .drawer-head h3{margin:0;font-size:13px;letter-spacing:.16em;color:#eef3fb}
   .drawer-head button{padding:3px 10px}
@@ -276,8 +295,6 @@
         </div>
         <div class="fxrow" style="margin-top:6px">
           <button onclick="openReport()">导出报告</button>
-          <button onclick="revealTruth()">事后真值</button>
-          <button onclick="openAdmin()">管理台</button>
         </div>
       </div>
 
@@ -344,7 +361,12 @@
 
 <button id="auto-toggle" onclick="toggleAuto()" style="position:fixed;top:10px;right:120px;z-index:40">▶ 开始</button>
 <button id="console-toggle" onclick="toggleConsole()">控制台</button>
-<aside id="console-drawer" aria-label="控制台">
+<div id="info-modal" onclick="if(event.target===this) closeInfo()">
+  <div class="box"><h3 id="info-title">说明</h3><div id="info-body"></div>
+  <button onclick="closeInfo()">知道了</button></div>
+</div>
+<aside id="console-drawer" aria-label="控制台" onclick="if(event.target===this) toggleConsole()">
+  <div class="drawer-panel">
   <div class="drawer-head"><h3>控制台 / CONSOLE</h3><button onclick="toggleConsole()">关闭</button></div>
 
   <div class="drawer-section">
@@ -388,6 +410,14 @@
     </div>
   </div>
 
+  <div class="drawer-section" style="background:#0d1622">
+    <h4>管理员分区 / ADMIN<span class="tip" data-tip="这一区只给管理员或老师用：调政策、放事件、改玩家资金、看事后真值。它们是世界的输入，不是行情本身；每做一个动作都会写进审计，并沿着模型传导到价格、债券、黄金和其他股票。">?</span></h4>
+    <div class="ctl-row">
+      <button onclick="revealTruth(); consoleMessage('事后真值已显示在交易页消息栏')">事后真值</button>
+      <button onclick="openAdmin()">打开完整管理页</button>
+    </div>
+  </div>
+  <div class="drawer-columns">
   <div class="drawer-section">
     <h4>货币政策
       <span class="tip" data-tip="加息就是把政策利率调高。利率一高，债券收益率跟着涨、黄金通常下跌（黄金不生息，利率越高越没人愿意拿着），信贷收紧、本币走强。降息反过来。幅度越大，联动越明显。">?</span>
@@ -431,6 +461,7 @@
     <div class="hint">危机类事件会沿关系网络外溢，恢复需要更久；幅度越重，基本面与价格跌得越多。注入后会自动推进一天，方便你马上看到盘面反应。</div>
   </div>
 
+  </div>
   <div class="drawer-section">
     <h4>当前联动值
       <span class="tip" data-tip="这些数字是世界的真实状态：政策利率决定债券收益率，实际利率与避险需求决定黄金，信用增速和汇率由利率与贸易共同驱动。你每做一个操作，这里和盘面都会立刻变化。">?</span>
@@ -442,6 +473,7 @@
     <h4>操作回显</h4>
     <div id="console-msg" class="muted">还没有操作。</div>
   </div>
+  </div>
 </aside>
 </div>
 <script>
@@ -449,6 +481,78 @@ let market = 'CN';
 let stock = 'AAA';
 let period = 'day';
 let causalDates = new Set();
+
+const INFO = {
+  price:'最新价：最近一笔撮合成交的价格。它不是我们写死的，是买卖双方在订单簿里撮合出来的；涨跌幅是相对昨天收盘价的变化。',
+  cash:'可用资金：现在能立刻用来买入的钱。被挂单冻结的部分不算在这里。',
+  shares:'持仓：你当前持有的股票数量，括号里的红绿数字是这笔持仓相对成本的浮动盈亏。',
+  pending:'T+1 待交收：A 股制度下，今天买入的股票要到下一个交易日才能卖出，这部分就是还没转成可卖的数量。',
+  totals:'账本自检：整个市场的资金与证券在复式账本上必须两边平衡，这里显示本币与证券的合计数，正常情况下都是 0。',
+  fees:'费用与税：本市场累计收取的佣金和印花税，全部通过账本过账进入交易所费用账户。',
+  px:'价格：单位是本币最小单位。A 股 10000 表示 100.00 元。旁边加减号可以按最小报价单位微调。',
+  qty:'数量：以股为单位；A 股必须是整手（100 股的整数倍）。',
+  side:'买入还是卖出。买入需要现金，卖出需要持仓；买入后当天不能卖（T+1）。',
+  'order-type':'委托类型：限价按你填的价格挂单；市价立刻按盘口成交；IOC 立刻成交否则撤销；FOK 必须全部成交否则撤销；止损是触发价穿过后转市价。',
+  submit:'提交委托：先由规则集校验整手、报价单位和涨跌幅区间，再冻结资金或证券，最后送进撮合引擎。',
+  step:'推进一个交易日：把当天剩余时间快速走完并结算。平时更推荐用右上角「开始」让它自动跑。',
+  book:'五档盘口：当前挂单最接近成交价的五档买卖量。买价低、卖价高，中间的空隙就是买卖价差。',
+  trades:'最近成交：最近撮合出来的成交明细，价格是买卖双方实际的成交价；点「为什么」可以看这笔成交的因果链。',
+  news:'市场新闻：事件被披露后的文本。来源和可信度不同，传闻不一定可信，可以事后用「事后真值」验证。',
+  kline:'K 线：每根蜡烛由一段时间内的成交合成，红涨绿跌。下面淡蓝柱子是成交量，高位说明交易活跃。可切换周期和复权方式。',
+  industry:'行业指数：按行业把成分股的自由流通市值加权合成，用来看哪个板块在领涨或领跌。',
+  'scenario-key':'教学情景：内置的历史情境，点运行会用固定种子跑一遍，方便对比同一机制在不同路径下的结果。',
+  'alert-px':'提醒价：价格或涨跌幅达到这个值时，终端会提示你。',
+  'bond-qty':'债券数量：按模型价格买卖债券，债券价格由收益率与久期贴现得到，不是撮合价。',
+  'fx-amount':'换汇金额：按模型汇率加点差，经换汇清算账户过账，人民币和美元两个账本各自平衡。',
+  'cm-capital':'给玩家账户加钱或扣钱。走专用调整账户，属于管理员操作，会写进审计日志。',
+};
+const PANEL_INFO = {
+  '自选':'自选股和价格提醒。加入自选只是方便切换，不会自动交易。',
+  '五档盘口':'盘口显示最接近成交价的五档买卖挂单。价差越窄，流动性越好。',
+  '最近成交':'逐笔成交是最权威的行情数据，K 线、指数、成交量都由它派生。',
+  '主图':'K 线图由成交确定性合成；红涨绿跌，底部柱子是成交量。切复权可以消除拆股造成的价格断点。',
+  '行业指数（综合）':'行业指数按自由流通市值加权，用于观察板块轮动。',
+  '市场新闻':'新闻只是事件被披露的文本，不等于事件本身；同样的消息对行业影响不同。',
+  '下单':'下单面板。先选买卖，再填价格和数量，提交前会校验规则并冻结资金或证券。',
+  '我的挂单':'尚未成交的委托。撮合按价格优先、时间优先，可以随时撤单。',
+  '债券（模型价）':'债券是模型价格，不是撮合价。收益率上升时债券价格下降，两者反向。',
+  '钱包与换汇':'跨币种账户。换汇按模型汇率加点差，两边市场各自记账且保持平衡。',
+  '教学情景':'情景库用固定条件重放某类冲击，适合课堂对比与复盘。',
+  '典型事实':'用这个世界自己的数据统计峰度、自相关、杠杆效应，看看它像不像真实市场。',
+  '风险面板（滚动 20 日）':'滚动波动率与两两相关性。相关性不是常数，会随市场状态变化。',
+  '模型局限（模拟世界）':'诚实地列出模型简化之处。模拟结果不是预测，也不构成投资建议。',
+};
+function showInfo(title, text){
+  document.getElementById('info-title').textContent = title;
+  document.getElementById('info-body').innerHTML = `<p>${text}</p>`;
+  document.getElementById('info-modal').classList.add('open');
+}
+function closeInfo(){ document.getElementById('info-modal').classList.remove('open'); }
+function attachInfo(){
+  for (const [id, text] of Object.entries(INFO)) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.setAttribute('data-tip', text);
+    el.title = text;
+  }
+  document.querySelectorAll('.panel-title').forEach(title => {
+    const label = title.childNodes[0].textContent.trim();
+    const text = PANEL_INFO[label];
+    if (!text || title.querySelector('.info-badge')) return;
+    title.setAttribute('data-tip', text);
+    const badge = document.createElement('span');
+    badge.className = 'info-badge';
+    badge.textContent = '?';
+    badge.addEventListener('click', event => { event.stopPropagation(); showInfo(label, text); });
+    title.appendChild(badge);
+  });
+  document.querySelectorAll('.kpis .label').forEach(label => {
+    const text = INFO[label.textContent.trim().split(' ')[0]];
+    if (text) label.setAttribute('data-tip', text);
+  });
+}
+document.addEventListener('DOMContentLoaded', attachInfo);
+
 const fmt = v => (v === null || v === undefined) ? '-' : (v / 100).toFixed(2);
 const $ = id => document.getElementById(id);
 
@@ -648,8 +752,11 @@ async function refresh(){
   $('bond-price').textContent = `${fmt(b.price || 0)} / ${((b.yield_bps || 0) / 100).toFixed(2)}%`;
   $('wallet-cny').textContent = fmt(s.wallets.CNY) + ' 元';
   $('wallet-usd').textContent = fmt(s.wallets.USD) + ' 美元';
-  $('stock-tabs').innerHTML = (s.stocks || []).map(k =>
-    `<button class="${k === s.stock ? 'active' : ''}" onclick="switchStock('${k}')">${k}</button>`).join('');
+  $('stock-tabs').innerHTML = (s.stocks || []).map(k => {
+    const name = (s.stock_names || {})[k] || k;
+    return `<button class="${k === s.stock ? 'active' : ''}" title="${name}（${k}）"
+      onclick="switchStock('${k}')">${name}<small style="opacity:.55;margin-left:4px">${k}</small></button>`;
+  }).join('');
   $('order-title').textContent = market === 'CN'
     ? '下单（A 股：整手 100 股、±10%）'
     : '下单（美股：1 股起、无涨跌幅）';

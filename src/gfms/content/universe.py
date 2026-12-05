@@ -26,6 +26,23 @@ INDUSTRY_OF: dict[str, str] = {
     "EUE": "消费", "EUF": "医疗", "EUG": "公用事业",
 }
 
+# 公司名称：代码保持不变用于接口与账本，界面上显示名字，避免“AAA 是谁”的困惑。
+COMPANY_NAMES = {
+    "AAA": "星河芯片", "BBB": "长江银行", "CCC": "北岭能源", "DDD": "华原工业",
+    "EEE": "云海消费", "FFF": "康宁医疗", "GGG": "金石材料", "HHH": "城市电力",
+    "USX": "北极星科技", "USY": "联邦第一银行", "USZ": "页岩能源", "USW": "大陆制造",
+    "USV": "星耀零售", "USU": "生命科学", "UST": "基础材料", "USS": "州立电网",
+    "JPA": "樱井电子", "JPB": "东京都银行", "JPC": "北洋能源", "JPD": "精工制造",
+    "JPE": "花见消费", "JPF": "仁和医疗", "JPG": "新日材料",
+    "EUA": "莱茵软件", "EUB": "欧陆银行", "EUC": "北海能源", "EUD": "阿尔卑斯机械",
+    "EUE": "地中海消费", "EUF": "圣心医疗", "EUG": "联合公用",
+}
+
+
+def name_of(stock: str) -> str:
+    return COMPANY_NAMES.get(stock, stock)
+
+
 MARKET_META = {
     "CN": {"timezone": "Asia/Shanghai", "holidays": "CN", "currency": "CNY"},
     "US": {"timezone": "America/New_York", "holidays": "US", "currency": "USD"},

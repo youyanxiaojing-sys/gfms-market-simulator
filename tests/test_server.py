@@ -971,3 +971,18 @@ def test_industry_sensitivity_scales_same_event_differently() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_stock_names_and_search_by_name() -> None:
+    from urllib.parse import quote
+
+    server, base = start_server()
+    try:
+        state = get_json(base + "/api/state")
+        assert state["stock_names"]["AAA"] == "星河芯片"
+        hits = get_json(base + "/api/search?q=" + quote("芯片"))
+        assert hits["ok"] is True and hits["hits"]
+        assert hits["hits"][0]["name"] == "星河芯片"
+    finally:
+        server.shutdown()
+        server.server_close()

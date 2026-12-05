@@ -27,6 +27,8 @@ from gfms.core.stats import typical_facts
 from gfms.content.holidays import HOLIDAYS_2026
 from gfms.content.universe import (
     INDUSTRIES,
+    COMPANY_NAMES,
+    name_of,
     float_ratios_for,
     MARKETS as UNIVERSE_MARKETS,
     MARKET_META,
@@ -50,7 +52,8 @@ PLAYER = "agent:000"
 DEFAULT_PORT = 8765
 MARKETS = UNIVERSE_MARKETS
 STOCK_OPTIONS = "".join(
-    f'<option>{market}:{stock}</option>' for market, stocks in MARKETS.items() for stock in stocks
+    f'<option value="{market}:{stock}">{COMPANY_NAMES.get(stock, stock)}（{stock}）</option>'
+    for market, stocks in MARKETS.items() for stock in stocks
 )
 
 
@@ -156,6 +159,7 @@ class Terminal:
             "market": market,
             "stock": stock,
             "stocks": list(MARKETS[market]),
+            "stock_names": {code: name_of(code) for code in MARKETS[market]},
             "currency": world.ruleset.currency,
             "day": self.cursor,
             "date": self.days[min(self.cursor, len(self.days) - 1)].isoformat(),
@@ -801,6 +805,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         for stock, world in self.markets[market].worlds.items():
             rows.append({
                 "stock": stock,
+                "name": name_of(stock),
                 "industry": self.markets[market].industries.get(stock, ""),
                 "price": world.book.last_price(),
                 "trades": len(world.trades),
@@ -822,8 +827,10 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             for market, stocks in MARKETS.items():
                 for stock in stocks:
                     industry = self.markets[market].industries.get(stock, "")
-                    if text in stock or text in industry:
-                        hits.append({"market": market, "stock": stock, "industry": industry})
+                    name = name_of(stock)
+                    if text in stock or text in industry or text in name:
+                        hits.append({"market": market, "stock": stock,
+                                     "industry": industry, "name": name})
         return {"ok": True, "query": query, "hits": hits[:50]}
 
     def economic_calendar(self, market: str = "CN", days: int = 10) -> dict[str, Any]:
