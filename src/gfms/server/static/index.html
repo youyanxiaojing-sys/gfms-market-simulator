@@ -868,7 +868,13 @@ document.addEventListener('DOMContentLoaded', () => {
   if (qty) qty.addEventListener('input', updateEstimate);
   updateEstimate();
 });
+const SCROLL_IDS = ['trades','book','orders','index-members','news','facts','risk','limits','watch-list','alerts'];
 async function refresh(light){
+  // 重建表格前记住滚动位置，渲染完再还原，避免滚动条自己跳回顶部
+  const scrollState = SCROLL_IDS.map(id => {
+    const el = document.getElementById(id);
+    return el ? [el, el.scrollTop] : null;
+  }).filter(Boolean);
   const s = await (await fetch(`/api/state?market=${market}&stock=${stock}`)).json();
   const m = s.metrics || {};
   const chg = (m.change_bps || 0) / 100;
