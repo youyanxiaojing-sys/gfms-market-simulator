@@ -38,12 +38,18 @@
   .kpis .card{background:var(--panel);border:0;border-radius:0;padding:8px 12px}
   .label{color:var(--muted);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase}
   .value{font-size:19px;font-weight:600;margin-top:3px;font-family:var(--mono)}
-  .layout{display:grid;grid-template-columns:238px minmax(0,1fr) 318px;gap:10px;align-items:start}
-  .col{display:flex;flex-direction:column;gap:10px;min-width:0}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:10px 12px}
-  .panel-title{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);
-    margin:0 0 8px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .layout{display:grid;grid-template-columns:250px minmax(0,1fr) 330px;gap:14px;align-items:start}
+  .col{display:flex;flex-direction:column;gap:12px;min-width:0}
+  .card{background:linear-gradient(180deg,#0e1520,#0c121b);border:1px solid #223049;border-radius:4px;
+    padding:0 0 10px;box-shadow:0 1px 0 #ffffff08 inset, 0 2px 10px #00000055;overflow:hidden}
+  .card > *:not(.panel-title){margin-left:12px;margin-right:12px}
+  .card > svg{width:calc(100% - 24px) !important}
+  .card table{width:calc(100% - 24px)}
+  .panel-title{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:#9db0c8;
+    margin:0 0 10px;padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;
+    background:#101a28;border-bottom:1px solid #223049}
   .panel-title::before{content:"";width:3px;height:11px;background:var(--accent);display:inline-block;margin-right:6px}
+  .panel-title > span{display:flex;align-items:center;gap:6px}
   table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px}
   th,td{text-align:right;padding:3px 2px;border-bottom:1px solid var(--line-soft)}
   th:first-child,td:first-child{text-align:left}
@@ -63,6 +69,7 @@
   .msg{min-height:18px;color:var(--muted);font-size:11.5px;margin:8px 0}
   .row{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--line-soft);font-family:var(--mono);font-size:12px}
   .fxrow{display:grid;grid-template-columns:1fr auto auto;gap:6px;align-items:center}
+  .fxrow button{padding:6px 8px;font-size:11.5px;white-space:nowrap}
   .muted{color:var(--muted)}
   .up{color:var(--up)} .down{color:var(--down)}
   #kline{background:
@@ -71,12 +78,27 @@
       #080d15;
     border:1px solid var(--line-soft);border-radius:2px}
   #industry{background:#080d15;border:1px solid var(--line-soft);border-radius:2px}
+  .col.left{border-right:1px solid #1b2740;padding-right:12px}
+  .col.right{border-left:1px solid #1b2740;padding-left:12px}
   .list{max-height:230px;overflow:auto;font-size:12px}
   .news-item{padding:6px 0;border-bottom:1px solid var(--line-soft);display:flex;flex-direction:column;gap:2px;line-height:1.5}
   .news-item .src{font-size:10px;color:var(--accent-2);letter-spacing:.08em;opacity:.85}
   .bottom-grid{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:10px;margin-top:10px}
   #kline{min-height:340px}
 
+
+  .side-toggle{display:grid;grid-template-columns:1fr 1fr;gap:6px;grid-column:1 / -1;margin-bottom:4px}
+  .side-toggle button{padding:9px;font-weight:700;letter-spacing:.1em;background:#131d2c}
+  .side-toggle button.buy.active{background:#3a1418;border-color:#ff4d4f;color:#ff7a7c}
+  .side-toggle button.sell.active{background:#0f2a1e;border-color:#19c37d;color:#4be0a4}
+  .field-row{display:grid;grid-template-columns:36px 28px 1fr 28px;gap:4px;align-items:center;grid-column:1 / -1}
+  .field-row.qty-row{grid-template-columns:36px 1fr}
+  .field-row label{font-size:11px;color:var(--muted)}
+  .field-row input{padding:8px}
+  .step-btn{padding:4px 0;font-size:15px;line-height:1;color:var(--muted)}
+  .quick-row{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;grid-column:1 / -1}
+  .quick-row button{padding:4px;font-size:11px;color:var(--muted)}
+  .estimate{font-family:var(--mono);font-size:11.5px;color:var(--muted);margin-top:6px;text-align:right}
   /* 页面内控制台 */
   #console-toggle{position:fixed;top:10px;right:12px;z-index:40;background:var(--accent);
     color:#0b0b0b;border-color:var(--accent);font-weight:700;letter-spacing:.12em;padding:6px 14px}
@@ -107,6 +129,7 @@
   @media(max-width:820px){
     .kpis{grid-template-columns:repeat(2,1fr)}
     .layout{display:flex;flex-direction:column;gap:10px}
+    .col.left,.col.right{border:0;padding-left:0;padding-right:0}
     .col.center{order:1}
     .col.right{order:2}
     .col.left{order:3}
@@ -218,15 +241,33 @@
       <div class="card">
         <p class="panel-title" id="order-title">下单</p>
         <form id="order-form">
-          <select id="side"><option value="buy">买入</option><option value="sell">卖出</option></select>
-          <select id="order-type">
-            <option value="limit">限价</option><option value="market">市价</option>
-            <option value="ioc">IOC</option><option value="fok">FOK</option><option value="stop">止损</option>
+          <div class="side-toggle">
+            <button type="button" id="btn-buy" class="buy active" onclick="setSide('buy')">买入 BUY</button>
+            <button type="button" id="btn-sell" class="sell" onclick="setSide('sell')">卖出 SELL</button>
+            <select id="side" style="display:none"><option value="buy">买入</option><option value="sell">卖出</option></select>
+          </div>
+          <div class="field-row">
+            <label>价格</label>
+            <button type="button" class="step-btn" onclick="pxStep(-1)">−</button>
+            <input id="px" type="number" value="10000" step="1" min="1" aria-label="价格（最小单位）" placeholder="价格">
+            <button type="button" class="step-btn" onclick="pxStep(1)">＋</button>
+          </div>
+          <div class="field-row qty-row">
+            <label>数量</label>
+            <input id="qty" type="number" value="100" step="1" min="1" aria-label="数量" placeholder="数量">
+          </div>
+          <div class="quick-row">
+            <button type="button" onclick="qtyQuick(0.25)">1/4</button>
+            <button type="button" onclick="qtyQuick(0.5)">1/2</button>
+            <button type="button" onclick="qtyQuick(1)">全部</button>
+          </div>
+          <select id="order-type" style="grid-column:1 / -1">
+            <option value="limit">限价委托</option><option value="market">市价委托</option>
+            <option value="ioc">IOC 立即成交否则撤销</option><option value="fok">FOK 全部成交否则撤销</option><option value="stop">止损委托</option>
           </select>
-          <input id="qty" type="number" value="100" step="1" min="1" aria-label="数量" placeholder="数量">
-          <input id="px" type="number" value="10000" step="1" min="1" aria-label="价格（最小单位）" placeholder="价格">
           <button id="submit" class="primary" type="submit">提交委托</button>
         </form>
+        <div class="estimate" id="estimate">预计金额 —</div>
         <div class="msg" id="msg">价格单位为本币最小单位：A 股 10000 = 100.00 元。</div>
         <div class="fxrow">
           <button id="step">推进一个交易日</button>
@@ -411,6 +452,43 @@ let causalDates = new Set();
 const fmt = v => (v === null || v === undefined) ? '-' : (v / 100).toFixed(2);
 const $ = id => document.getElementById(id);
 
+
+function setSide(value){
+  const side = document.getElementById('side');
+  side.value = value;
+  document.getElementById('btn-buy').classList.toggle('active', value === 'buy');
+  document.getElementById('btn-sell').classList.toggle('active', value === 'sell');
+  updateEstimate();
+}
+function pxStep(direction){
+  const px = document.getElementById('px');
+  const step = Number(px.step) || 1;
+  px.value = Math.max(1, Number(px.value || 0) + direction * step);
+  updateEstimate();
+}
+function qtyQuick(fraction){
+  const px = Number(document.getElementById('px').value || 0);
+  if (!px) return;
+  const side = document.getElementById('side').value;
+  if (side === 'buy') {
+    const cash = Number(($('cash').dataset.raw) || 0);
+    const lots = Math.floor(cash * fraction / px / 100) * 100;
+    document.getElementById('qty').value = Math.max(100, lots);
+  } else {
+    const shares = Number(($('shares').dataset.raw) || 0);
+    const lots = Math.floor(shares * fraction / 100) * 100;
+    document.getElementById('qty').value = Math.max(0, lots);
+  }
+  updateEstimate();
+}
+function updateEstimate(){
+  const px = Number(document.getElementById('px').value || 0);
+  const qty = Number(document.getElementById('qty').value || 0);
+  const box = document.getElementById('estimate');
+  if (!box) return;
+  box.textContent = '预计金额 ' + ((px * qty) / 10000).toFixed(2);
+}
+
 function switchMarket(key){
   market = key;
   stock = {CN: 'AAA', US: 'USX', JP: 'JPA', EU: 'EUA'}[key] || 'AAA';
@@ -526,6 +604,13 @@ async function refreshOverview(){
   }catch(e){}
 }
 
+document.addEventListener('DOMContentLoaded', () => {
+  const px = document.getElementById('px');
+  const qty = document.getElementById('qty');
+  if (px) px.addEventListener('input', updateEstimate);
+  if (qty) qty.addEventListener('input', updateEstimate);
+  updateEstimate();
+});
 async function refresh(){
   const s = await (await fetch(`/api/state?market=${market}&stock=${stock}`)).json();
   const m = s.metrics || {};
@@ -548,8 +633,10 @@ async function refresh(){
   if (s.limit_state === 'limit_down') $('meta').textContent += ' · 跌停封板';
   $('meta').textContent += ` · 振幅 ${((m.amplitude_bps || 0) / 100).toFixed(2)}% · 成交量 ${(m.volume || 0).toLocaleString()} · 状态 ${(reg.labels || []).join(' / ') || '样本不足'}`;
   $('cash').textContent = fmt(s.account.cash);
+  $('cash').dataset.raw = String(s.account.cash || 0);
   const m0 = s.metrics || {};
   const pnl = (m0.pnl || 0) / 100;
+  $('shares').dataset.raw = String(s.account.shares || 0);
   $('shares').innerHTML = `${s.account.shares.toLocaleString()} <span style="font-size:12px;color:${pnl >= 0 ? 'var(--up)' : 'var(--down)'}">${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}</span>`;
   $('pending').textContent = s.account.pending.toLocaleString();
   $('meta').textContent = `${s.market} ${s.stock} · ${s.date} · 第 ${s.day + 1} 个交易日`;
