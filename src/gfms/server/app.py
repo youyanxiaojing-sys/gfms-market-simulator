@@ -29,6 +29,7 @@ from gfms.content.universe import (
     INDUSTRIES,
     COMPANY_NAMES,
     name_of,
+    profile_of,
     float_ratios_for,
     MARKETS as UNIVERSE_MARKETS,
     MARKET_META,
@@ -160,6 +161,7 @@ class Terminal:
             "stock": stock,
             "stocks": list(MARKETS[market]),
             "stock_names": {code: name_of(code) for code in MARKETS[market]},
+            "company_profiles": {code: profile_of(code) for code in MARKETS[market]},
             "currency": world.ruleset.currency,
             "day": self.cursor,
             "date": self.days[min(self.cursor, len(self.days) - 1)].isoformat(),
@@ -806,6 +808,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             rows.append({
                 "stock": stock,
                 "name": name_of(stock),
+                "profile": profile_of(stock),
                 "industry": self.markets[market].industries.get(stock, ""),
                 "price": world.book.last_price(),
                 "trades": len(world.trades),
@@ -829,8 +832,8 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                     industry = self.markets[market].industries.get(stock, "")
                     name = name_of(stock)
                     if text in stock or text in industry or text in name:
-                        hits.append({"market": market, "stock": stock,
-                                     "industry": industry, "name": name})
+                        hits.append({"market": market, "stock": stock, "industry": industry,
+                                     "name": name, "profile": profile_of(stock)})
         return {"ok": True, "query": query, "hits": hits[:50]}
 
     def economic_calendar(self, market: str = "CN", days: int = 10) -> dict[str, Any]:

@@ -101,6 +101,9 @@
   .estimate{font-family:var(--mono);font-size:11.5px;color:var(--muted);margin-top:6px;text-align:right}
 
   [data-tip]{position:relative}
+  body.no-hints [data-tip]::after{display:none !important}
+  body.no-hints .info-badge{display:none !important}
+  body.no-hints .tip{display:none}
   [data-tip]:hover::after{content:attr(data-tip);position:absolute;left:50%;top:calc(100% + 6px);
     transform:translateX(-50%);width:270px;background:#0f1a2a;border:1px solid #33507a;color:#e6eefc;
     font-size:11.5px;line-height:1.55;padding:8px 10px;border-radius:4px;z-index:80;
@@ -177,6 +180,7 @@
            oninput="doSearch(this.value)" onchange="pickSearch(this.value)">
     <datalist id="search-list"></datalist>
     <button onclick="showCalendar()">经济日历</button>
+    <button id="hint-toggle" onclick="toggleHints()" title="开/关所有学习提示">学习提示：开</button>
     <span class="muted" id="meta"></span>
   </header>
 
@@ -506,6 +510,26 @@ const INFO = {
   'fx-amount':'换汇金额：按模型汇率加点差，经换汇清算账户过账，人民币和美元两个账本各自平衡。',
   'cm-capital':'给玩家账户加钱或扣钱。走专用调整账户，属于管理员操作，会写进审计日志。',
 };
+const BUTTON_INFO = {
+  '设提醒':'设置价格或涨跌幅提醒。到了阈值会在这里提示，不会自动交易。',
+  '加自选':'把当前股票加入自选列表，方便快速切换。',
+  '移出':'把当前股票从自选列表移除。',
+  '买入':'买入：需要现金，买入后当天不能卖出（T+1）。',
+  '卖出':'卖出：需要持仓，卖出会扣佣金和印花税。',
+  '复盘':'交易复盘：识别追涨、杀跌、过度交易、处置效应、仓位集中等行为偏差。',
+  '本局总结':'把收益、波动、风险调整值和复盘结论汇总成一句话。',
+  '导出报告':'生成可打印的复盘报告 HTML，包含表现、成交、局限与免责声明。',
+  '推进一个交易日':'把当天剩余时间走完并结算。平时建议用右上角「开始」自动运行。',
+  '运行情景':'用固定条件重放一个教学情景，方便对比同一机制的不同结果。',
+  '经济日历':'查看当天处于开盘前/竞价/连续竞价/午休/收盘哪个阶段，以及未来要公布的经济数据。',
+  'RMB→USD':'用人民币按模型汇率买美元，点差进入费用账户。',
+  'USD→RMB':'用美元按模型汇率换回人民币。',
+  '1/4':'按可用资金或持仓的四分之一自动填数量。',
+  '1/2':'按可用资金或持仓的一半自动填数量。',
+  '全部':'按可用资金或持仓全部填数量。',
+  '开始':'开始自动运行：每秒推进一段模拟时间，行情自己变化。',
+  '暂停':'暂停自动运行，世界停在当前时刻，方便观察。',
+};
 const PANEL_INFO = {
   '自选':'自选股和价格提醒。加入自选只是方便切换，不会自动交易。',
   '五档盘口':'盘口显示最接近成交价的五档买卖挂单。价差越窄，流动性越好。',
@@ -528,6 +552,12 @@ function showInfo(title, text){
   document.getElementById('info-modal').classList.add('open');
 }
 function closeInfo(){ document.getElementById('info-modal').classList.remove('open'); }
+function toggleHints(){
+  const off = document.body.classList.toggle('no-hints');
+  const button = document.getElementById('hint-toggle');
+  if (button) button.textContent = '学习提示：' + (off ? '关' : '开');
+  try { localStorage.setItem('gfms-hints-off', off ? '1' : '0'); } catch(e) {}
+}
 function attachInfo(){
   for (const [id, text] of Object.entries(INFO)) {
     const el = document.getElementById(id);
@@ -546,12 +576,28 @@ function attachInfo(){
     badge.addEventListener('click', event => { event.stopPropagation(); showInfo(label, text); });
     title.appendChild(badge);
   });
+  document.querySelectorAll('button').forEach(button => {
+    const text = button.textContent.trim();
+    const tip = BUTTON_INFO[text];
+    if (!tip) return;
+    button.setAttribute('data-tip', tip);
+    button.title = tip;
+  });
   document.querySelectorAll('.kpis .label').forEach(label => {
     const text = INFO[label.textContent.trim().split(' ')[0]];
     if (text) label.setAttribute('data-tip', text);
   });
 }
-document.addEventListener('DOMContentLoaded', attachInfo);
+document.addEventListener('DOMContentLoaded', () => {
+  attachInfo();
+  try {
+    if (localStorage.getItem('gfms-hints-off') === '1') {
+      document.body.classList.add('no-hints');
+      const button = document.getElementById('hint-toggle');
+      if (button) button.textContent = '学习提示：关';
+    }
+  } catch(e) {}
+});
 
 const fmt = v => (v === null || v === undefined) ? '-' : (v / 100).toFixed(2);
 const $ = id => document.getElementById(id);
@@ -754,7 +800,8 @@ async function refresh(){
   $('wallet-usd').textContent = fmt(s.wallets.USD) + ' 美元';
   $('stock-tabs').innerHTML = (s.stocks || []).map(k => {
     const name = (s.stock_names || {})[k] || k;
-    return `<button class="${k === s.stock ? 'active' : ''}" title="${name}（${k}）"
+    const profile = (s.company_profiles || {})[k] || name;
+    return `<button class="${k === s.stock ? 'active' : ''}" data-tip="${profile}"
       onclick="switchStock('${k}')">${name}<small style="opacity:.55;margin-left:4px">${k}</small></button>`;
   }).join('');
   $('order-title').textContent = market === 'CN'
