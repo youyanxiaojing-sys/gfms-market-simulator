@@ -769,6 +769,44 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
 
 
 
+
+    def admin_economy(self, market: str = "CN") -> dict[str, Any]:
+        if market not in self.markets:
+            market = "CN"
+        world = self.markets[market].worlds[MARKETS[market][0]]
+        state = world.macro.state
+        latent = {
+            "产出缺口": state.output_gap_bps, "通胀": state.inflation_bps,
+            "核心通胀": state.core_inflation_bps, "政策利率": state.policy_rate_bps,
+            "失业率": state.unemployment_bps, "信用增速": state.credit_growth_bps,
+            "汇率指数": state.fx_index, "风险溢价": state.risk_premium_bps,
+            "财政赤字": state.fiscal_deficit_bps, "贸易差额": state.trade_balance_bps,
+        }
+        published = {key: world.macro.visible(key, world._day_index)
+                     for key in ("cpi", "gdp", "unemployment", "policy_rate", "pmi")}
+        return {"ok": True, "market": market, "latent": latent, "published": published}
+
+    def admin_companies(self, market: str = "CN") -> dict[str, Any]:
+        if market not in self.markets:
+            market = "CN"
+        rows = []
+        for stock, world in self.markets[market].worlds.items():
+            rows.append({
+                "stock": stock,
+                "industry": self.markets[market].industries.get(stock, ""),
+                "price": world.book.last_price(),
+                "trades": len(world.trades),
+                "delisted": world.delisted,
+                "interventions": world.intervention_count,
+            })
+        return {"ok": True, "market": market, "companies": rows}
+
+    def admin_users(self) -> dict[str, Any]:
+        users = [{"name": item.name, "role": item.role.value}
+                 for item in self.users.users.values()]
+        return {"ok": True, "auth_enabled": self.auth_enabled, "users": users,
+                "note": "未启用鉴权时只有单机本地面板，不会出现账号。"}
+
     def search(self, query: str) -> dict[str, Any]:
         text = (query or "").strip().upper()
         hits = []
@@ -1194,6 +1232,12 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px;bord
 事件频率% <input id="er" type="number" value="100" style="width:70px">
 做市价差% <input id="ms" type="number" value="100" style="width:70px">
 <button onclick="applyParams()">应用</button><span id="pmsg"></span></div>
+<div class="card">管理视图：
+<button onclick="loadEconomy()">经济体</button>
+<button onclick="loadCompanies()">公司</button>
+<button onclick="loadUsers()">用户</button>
+<button onclick="loadFlows()">六部门与资金流</button>
+<div id="admin-extra" class="muted" style="margin-top:8px"></div></div>
 <div class="card">批量种子实验：
 <input id="seeds" type="number" value="10" style="width:70px">
 <input id="bdays" type="number" value="60" style="width:70px">
@@ -1214,6 +1258,33 @@ async function refresh(){
  document.getElementById('audit').innerHTML = s.audit.map(a => `<div>${JSON.stringify(a)}</div>`).join('') || '没有记录';
 }
 async function post(url, body){ const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); const d = await r.json(); document.getElementById('msg').textContent = d.message||''; refresh(); }
+
+async function get(path){const r=await fetch(path);return r.json();}
+async function loadEconomy(){
+ const mk = (document.getElementById('mk').value || 'CN:AAA').split(':')[0];
+ const d = await get('/api/admin/economy?market=' + mk);
+ const rows = Object.entries(d.latent || {}).map(([k,v]) => `<tr><td>${k}</td><td>${(v/100).toFixed(2)}</td></tr>`).join('');
+ const pub = Object.entries(d.published || {}).map(([k,v]) => `<tr><td>${k}</td><td>${v === null ? '未公布' : (v/100).toFixed(2)}</td></tr>`).join('');
+ document.getElementById('admin-extra').innerHTML = `<h3>经济体：${d.market}</h3><table><tr><th>潜变量</th><th>值</th></tr>${rows}</table><h3>已公布</h3><table><tr><th>指标</th><th>值</th></tr>${pub}</table>`;
+}
+async function loadCompanies(){
+ const mk = (document.getElementById('mk').value || 'CN:AAA').split(':')[0];
+ const d = await get('/api/admin/companies?market=' + mk);
+ const rows = (d.companies || []).map(c => `<tr><td>${c.stock}</td><td>${c.industry}</td><td>${c.price === null ? '-' : (c.price/100).toFixed(2)}</td><td>${c.trades}</td><td>${c.delisted ? '已退市' : '正常'}</td><td>${c.interventions}</td></tr>`).join('');
+ document.getElementById('admin-extra').innerHTML = `<h3>公司：${d.market}</h3><table><tr><th>代码</th><th>行业</th><th>最新价</th><th>成交</th><th>状态</th><th>干预</th></tr>${rows}</table>`;
+}
+async function loadUsers(){
+ const d = await get('/api/admin/users');
+ const rows = (d.users || []).map(u => `<tr><td>${u.name}</td><td>${u.role}</td></tr>`).join('');
+ document.getElementById('admin-extra').innerHTML = `<h3>用户</h3><p class="muted">${d.note}</p><table><tr><th>账号</th><th>角色</th></tr>${rows || '<tr><td colspan="2">无</td></tr>'}</table>`;
+}
+async function loadFlows(){
+ const d = await get('/api/sfc');
+ const sectors = (d.sectors || []).map(s => `<tr><td>${s.label}</td><td>${s.net_worth}</td></tr>`).join('');
+ const flows = (d.flows || []).map(f => `<tr><td>${f.from}</td><td>${f.to}</td><td>${f.amount}</td></tr>`).join('');
+ document.getElementById('admin-extra').innerHTML = `<h3>六部门净资产</h3><table><tr><th>部门</th><th>净资产</th></tr>${sectors}</table><h3>资金流</h3><table><tr><th>从</th><th>到</th><th>金额</th></tr>${flows}</table>`;
+}
+
 function act(action){ post('/api/admin/time', {action}); }
 function stepDay(){ post('/api/step', {}); }
 function stepBoundary(boundary){ post('/api/admin/boundary', {boundary}); }
@@ -1305,7 +1376,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if self.terminal.auth_enabled:
-            if parsed.path in ("/admin", "/api/admin/status", "/api/admin/sessions"):
+            if parsed.path == "/admin" or parsed.path.startswith("/api/admin/"):
                 if not self._require(ADMIN_ROLES):
                     return
             elif parsed.path in ("/teacher", "/api/reveal", "/api/classroom/scenarios"):
@@ -1359,6 +1430,17 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/sfc":
             world = self.terminal.multi.markets["CN:AAA"].market
             self._json({"ok": True, **world.sfc.summary()})
+            return
+        if parsed.path == "/api/admin/economy":
+            query = parse_qs(parsed.query)
+            self._json(self.terminal.admin_economy(query.get("market", ["CN"])[0]))
+            return
+        if parsed.path == "/api/admin/companies":
+            query = parse_qs(parsed.query)
+            self._json(self.terminal.admin_companies(query.get("market", ["CN"])[0]))
+            return
+        if parsed.path == "/api/admin/users":
+            self._json(self.terminal.admin_users())
             return
         if parsed.path == "/api/search":
             query = parse_qs(parsed.query)
