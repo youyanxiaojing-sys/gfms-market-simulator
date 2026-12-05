@@ -188,6 +188,7 @@ class MarketWorld:
         disabled_prototypes: tuple[str, ...] = (),
         company_events: bool = False,
         opening_auction: bool = False,
+        macro=None,
         crowd_size: int = 0,
         crowd_activation_bps: int = 150,
     ) -> None:
@@ -257,7 +258,7 @@ class MarketWorld:
         self.gold = GoldModel()
         self.sfc = SfcEconomy()
         self.sfc.initialise()
-        self.macro = MacroBook()
+        self.macro = macro if macro is not None else MacroBook()
         self.earnings: list = []
         self._last_actual_bps = 300
         self._earnings_drift_bps = 0
@@ -435,7 +436,7 @@ class MarketWorld:
         self.risk = max(5, min(200, self.risk))
 
         macro_shock = clamp((self.risk - 50) // 2 - self._last_return_bps // 10, -200, 200)
-        self.macro.state.step(macro_shock)
+        self.macro.step_once(self._day_index, macro_shock)
         if self._day_index and self._day_index % 60 == 0:
             gen = self.rng.ephemeral("earnings", day.isoformat())
             noise = int(gen.integers(-150, 151))

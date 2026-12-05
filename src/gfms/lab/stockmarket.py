@@ -11,6 +11,7 @@ from datetime import date
 from gfms.core.calendar import TradingCalendar
 from gfms.core.graph import Edge, InfluenceGraph
 from gfms.core.ledger import AccountType, Ledger
+from gfms.core.macro import MacroBook
 from gfms.core.ruleset import Ruleset
 from .market import MarketWorld
 
@@ -52,6 +53,7 @@ class StockMarket:
                 idempotency_key=f"genesis:cash:{key}",
             )
 
+        self.macro = MacroBook()
         self.graph = InfluenceGraph()
         self.industries = dict(industries or {stock: "综合" for stock in stocks})
         # 自由流通比例（百分比）。指数按自由流通市值加权，而不是等权。
@@ -76,6 +78,7 @@ class StockMarket:
                 company_events=True,
                 opening_auction=opening_auction,
                 exclude_from_auto=exclude_from_auto,
+                macro=self.macro,
                 crowd_size=crowd_size,
                 crowd_activation_bps=crowd_activation_bps,
             )

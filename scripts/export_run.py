@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from gfms.core import ruleset as rs  # noqa: E402
 from gfms.core.calendar import TradingCalendar  # noqa: E402
-from gfms.lab.export import export_trades, write_package  # noqa: E402
+from gfms.lab.export import export_trades, export_trades_parquet, write_package  # noqa: E402
 from gfms.lab.market import MarketWorld  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -24,6 +24,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=20_261_202)
     parser.add_argument("--days", type=int, default=250)
     parser.add_argument("--out", type=str, default="out")
+    parser.add_argument("--format", choices=("csv", "parquet"), default="csv")
     args = parser.parse_args()
 
     calendar = TradingCalendar("Asia/Shanghai", rs.CN.sessions, frozenset(), frozenset({2026, 2027}))
@@ -31,7 +32,10 @@ def main() -> int:
     world.run_days(args.days)
 
     out = Path(args.out)
-    rows = export_trades(world, out / "trades.csv")
+    if args.format == "parquet":
+        rows = export_trades_parquet(world, out / "trades.parquet")
+    else:
+        rows = export_trades(world, out / "trades.csv")
     package = write_package(world, out / "package.json")
     print(f"导出完成：{rows} 笔成交 -> {out / 'trades.csv'}")
     print(f"可复现包：{package}")

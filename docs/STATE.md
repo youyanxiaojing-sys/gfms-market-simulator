@@ -45,7 +45,7 @@
 | 多市场容器与跨市场传导 | 部分实现（按收盘时刻排序、信息按系数传导、A13 端到端已验证、跨币种换汇；资金流未做） | `src/gfms/lab/multi.py`、`tests/test_multi.py` |
 | 关系图与延迟传播 | 部分实现（边符号/弹性/滞后/饱和；节点仍只有事件与市场两级） | `src/gfms/core/graph.py`、`tests/test_graph.py` |
 | 财报与预期差 | 部分实现（市场级季度财报、分析师偏差、意外漂移；个股财报未做） | `src/gfms/core/earnings.py`、`tests/test_earnings.py` |
-| 宏观潜状态与公布修订 | 已验证（15 个潜变量、36 项错峰公布指标、修订追加；信贷条件经投资渠道影响产出缺口；六部门 SFC 另行建模） | `src/gfms/core/macro.py`、`tests/test_macro.py`、`tests/test_macro_breadth.py` |
+| 宏观潜状态与公布修订 | 已验证（15 个潜变量、36 项错峰指标；同一市场共享一本宏观账并按日只推进一次，欧元区因此共享货币政策；含信贷投资、财政自动稳定器、汇率贸易渠道） | `src/gfms/core/macro.py`、`tests/test_macro.py`、`tests/test_macro_breadth.py` |
 | 债券模型价格与持仓 | 已验证（模型价交易、股/债/现金三分法配置、双单元过账平衡） | `src/gfms/core/bonds.py`、`tests/test_bonds.py` |
 | 外汇模型与跨市场换汇 | 已验证（整数汇率、有界变动、点差、两个市场各自记账且平衡） | `src/gfms/core/fx.py`、`tests/test_fx.py` |
 | 价格冲击（A11） | 已验证（大单扫档、小单不扫档） | `tests/test_price_impact.py` |
@@ -85,7 +85,7 @@
 | 盘中分段推进（多市场） | 已验证（共享账本的多股票市场分段与整日摘要逐日一致；终端可按上午收盘/下午开盘/收盘推进，盘中未走完时拒绝整日推进） | `src/gfms/lab/market.py`、`src/gfms/lab/multi.py`、`tests/test_intraday.py`、`tests/test_server.py` |
 | 收盘集合竞价 | 已验证（规则集开关，最后五分钟集中撮合；默认关闭，打开会压低波动聚集，属明确记录的权衡） | `src/gfms/lab/market.py`、`tests/test_closing_auction.py` |
 | 集合竞价 / 涨跌停板撮合 | 部分实现（引擎级竞价通过、世界与终端开启；涨跌停状态识别与封板提示；封板排队撮合细节未做） | `src/gfms/core/matching.py`、`tests/test_matching.py` |
-| 研究导出（CSV / 可复现包） | 已验证（成交明细 CSV、种子与摘要链 JSON、命令脚本） | `src/gfms/lab/export.py`、`scripts/export_run.py`、`tests/test_export.py` |
+| 研究导出（CSV / Parquet / 可复现包） | 已验证（成交明细 CSV 或 Parquet、种子与摘要链 JSON、命令脚本） | `src/gfms/lab/export.py`、`scripts/export_run.py`、`tests/test_export.py` |
 | 复盘报告导出 | 已验证（可打印 HTML：表现、复盘、成交、模型局限、免责声明） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 本局总结 | 部分实现（收益、波动、风险调整值、复盘结论、五个种子的运气百分位） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 交易复盘 | 部分实现（追涨杀跌、过度交易、处置效应、仓位集中度） | `src/gfms/core/review.py`、`tests/test_review.py` |

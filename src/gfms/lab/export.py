@@ -30,6 +30,27 @@ def export_trades(world: MarketWorld, path: Path | str) -> int:
     return len(rows)
 
 
+def export_trades_parquet(world: MarketWorld, path: Path | str) -> int:
+    """成交明细导出为 Parquet；没有 pyarrow 时明确报错，不静默降级。"""
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError as exc:  # pragma: no cover - 依赖缺失时给出明确指引
+        raise RuntimeError("导出 Parquet 需要 pyarrow：pip install pyarrow") from exc
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    table = pa.table({
+        "trade_id": [t.trade_id for t in world.trades],
+        "sim_ms": [t.ts for t in world.trades],
+        "price": [t.price for t in world.trades],
+        "qty": [t.qty for t in world.trades],
+        "buyer": [t.buyer for t in world.trades],
+        "seller": [t.seller for t in world.trades],
+    })
+    pq.write_table(table, path)
+    return len(world.trades)
+
+
 def reproducible_package(world: MarketWorld) -> dict[str, Any]:
     return {
         "package_version": PACKAGE_VERSION,

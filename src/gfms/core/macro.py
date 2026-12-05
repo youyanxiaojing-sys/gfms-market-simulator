@@ -82,8 +82,10 @@ class MacroState:
             self.bank_capital_bps - self.credit_growth_bps // 100 + 5,
             200, 3_000,
         )
+        # 汇率：利差之外还要看贸易差额，顺差国货币走强（贸易渠道）
         self.fx_index = clamp(
-            self.fx_index + (self.policy_rate_bps - self.neutral_rate_bps) // 4,
+            self.fx_index + (self.policy_rate_bps - self.neutral_rate_bps) // 4
+            + self.trade_balance_bps // 50,
             5_000, 20_000,
         )
         self.risk_premium_bps = clamp(
@@ -121,6 +123,7 @@ class MacroBook:
     spec: dict[str, IndicatorSpec] = field(default_factory=dict)
     # 每个指标的历史版本：(公布日, 值, 版本号)
     versions: dict[str, list[tuple[int, int, int]]] = field(default_factory=dict)
+    _last_step_day: int = -1
 
     # 主指标：进入新闻披露；其余指标只进公布库，避免新闻被统计口径淹没。
     MAJOR = frozenset({"policy_rate", "cpi", "gdp", "unemployment", "pmi"})
@@ -177,6 +180,13 @@ class MacroBook:
         """当天该公布的指标：按各自日历错开，而不是全部挤在同一天。"""
         return [spec for key, spec in sorted(self.spec.items())
                 if day_index % spec.cadence_days == 0]
+
+    def step_once(self, day_index: int, shock_bps: int) -> None:
+        """同一市场共享一本宏观账：一天只推进一次，其余股票世界复用当天结果。"""
+        if day_index == self._last_step_day:
+            return
+        self._last_step_day = day_index
+        self.state.step(shock_bps)
 
     def latent(self, key: str) -> int:
         spec = self.spec.get(key)
