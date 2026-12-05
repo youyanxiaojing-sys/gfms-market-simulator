@@ -81,7 +81,7 @@ class Terminal:
                 industries=industries_for(market_key),
                 float_ratios=float_ratios_for(market_key),
                 crowd_size=crowd_size,
-                crowd_activation_bps=60,
+                crowd_activation_bps=600,
             )
         self.cn = self.markets["CN"]
         self.us = self.markets["US"].worlds["USX"]
@@ -577,7 +577,28 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         periods = {"1m": 60_000, "minute": 60_000, "5m": 300_000,
                    "15m": 900_000, "60m": 3_600_000}
         if period in periods:
-            bars = aggregate(world.trades, periods[period])[-240:]
+            step = periods[period]
+            raw = aggregate(world.trades, step)
+            if raw:
+                # 从开盘补到最近一个时刻：没成交的分钟沿用上一价，
+                # 这样 K 线是连续的时间轴，而不是“有几笔成交才画几根”。
+                by_start = {bar.start_ms: bar for bar in raw}
+                session_open = world.calendar.open_ms(world.calendar.local_date(raw[0].start_ms))
+                start = min(raw[0].start_ms, session_open)
+                end = max(raw[-1].start_ms, world.clock.now_ms // step * step)
+                price = raw[0].open
+                filled = []
+                moment = start
+                while moment <= end:
+                    bar = by_start.get(moment)
+                    if bar is not None:
+                        filled.append(bar)
+                        price = bar.close
+                    else:
+                        filled.append(type(raw[0])(moment, price, price, price, price, 0, 0))
+                    moment += step
+                raw = filled
+            bars = raw[-240:]
         else:
             bars = daily_bars(world.trades, world.calendar)
         if adjust not in ("none", "forward", "backward"):

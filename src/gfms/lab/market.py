@@ -865,9 +865,13 @@ class MarketWorld:
         if self._day_state is None:
             raise RuntimeError("当天尚未开始")
         close_ms = self._day_state["close_ms"]
-        self._pump(until_ms if until_ms < close_ms else close_ms)
-        if until_ms >= close_ms:
+        target = until_ms if until_ms < close_ms else close_ms
+        self._pump(target)
+        if target >= close_ms:
             return self._finalize_day()
+        # 时钟必须推进到目标时刻，否则连续分段推进会在同一时刻原地打转，
+        # 分钟线也永远只出一根。
+        self.clock.advance_to(max(self.clock.now_ms, target))
         return None
 
 

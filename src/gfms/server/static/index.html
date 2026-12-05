@@ -665,7 +665,7 @@ function switchMarket(key){
     const tab = $('tab-' + name);
     if (tab) tab.classList.toggle('active', name === key);
   });
-  refresh();
+  refresh(false);
 }
 
 function switchStock(key){ stock = key; refresh(); }
@@ -703,10 +703,17 @@ function toggleAuto(force){
   const want = (force === true) ? true : (force === false ? false : autoTimer === null);
   if (want && autoTimer === null) {
     const speed = Number((document.getElementById('cm-speed') || {}).value || 15);
+    let ticks = 0;
     autoTimer = setInterval(async () => {
       try {
-        await consoleApi('/api/tick', {minutes: speed});
-        await refresh(); await refreshOverview();
+        const result = await consoleApi('/api/tick', {minutes: speed});
+        ticks += 1;
+        if (result.closed_day || result.finished || ticks % 10 === 0) {
+          await refresh(false);
+        } else {
+          await refresh(true);
+        }
+        await refreshOverview();
       } catch (e) {}
     }, 1000);
     document.getElementById('auto-toggle').textContent = '⏸ 暂停';
@@ -722,7 +729,7 @@ async function consoleCapital(sign){
   const amount = Number(document.getElementById('cm-capital').value || 0) * sign;
   const d = await consoleApi('/api/admin/capital', {market, amount});
   await consoleMessage(d.message || '操作失败');
-  refresh(); refreshOverview();
+  refresh(false); refreshOverview();
 }
 
 
@@ -774,7 +781,7 @@ async function consolePolicy(action, bps){
   const scope = document.getElementById('cm-scope').value;
   const d = await consoleApi('/api/admin/policy', {market, stock, action, bps, scope});
   await consoleMessage(d.message || '操作失败');
-  refresh(); refreshOverview();
+  refresh(false); refreshOverview();
 }
 async function consoleInject(){
   const d = await consoleApi('/api/admin/inject', {
@@ -790,13 +797,13 @@ async function consoleInject(){
   } else {
     await consoleMessage(d.message || '操作失败');
   }
-  refresh(); refreshOverview();
+  refresh(false); refreshOverview();
 }
-async function consoleStep(){ await consoleApi('/api/step', {}); refresh(); refreshOverview(); }
+async function consoleStep(){ await consoleApi('/api/step', {}); refresh(false); refreshOverview(); }
 async function consoleTime(action){
   const d = await consoleApi('/api/admin/time', {action});
   await consoleMessage(d.message || action);
-  refresh(); refreshOverview();
+  refresh(false); refreshOverview();
 }
 async function refreshOverview(){
   try{
@@ -819,7 +826,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (qty) qty.addEventListener('input', updateEstimate);
   updateEstimate();
 });
-async function refresh(){
+async function refresh(light){
   const s = await (await fetch(`/api/state?market=${market}&stock=${stock}`)).json();
   const m = s.metrics || {};
   const chg = (m.change_bps || 0) / 100;
@@ -880,43 +887,45 @@ async function refresh(){
      <td><button onclick="explainTrade(${t.id})">为什么</button></td></tr>`).join('')
     || '<tr><td class="muted">暂无成交</td></tr>';
 
-  const wl = await (await fetch('/api/watchlist')).json();
-  $('watch-list').textContent = '自选：' + ((wl.items || []).map(item => {
-    const parts = String(item).split(':');
-    return parts.length === 2 ? nameOf(parts[1]) : item;
-  }).join('、') || '空');
-  $('alerts').textContent = (wl.triggered || []).slice(-3).join('；');
+  if (!light) {
+    const wl = await (await fetch('/api/watchlist')).json();
+    $('watch-list').textContent = '自选：' + ((wl.items || []).map(item => {
+      const parts = String(item).split(':');
+      return parts.length === 2 ? nameOf(parts[1]) : item;
+    }).join('、') || '空');
+    $('alerts').textContent = (wl.triggered || []).slice(-3).join('；');
 
-  const facts = await (await fetch(`/api/facts?market=${market}&stock=${stock}`)).json();
-  if (facts.ok && facts.days > 3) {
-    const f = facts.facts;
-    $('facts').innerHTML =
-      `超额峰度 ${f.kurtosis.toFixed(2)}（真实市场通常为正）<br>` +
-      `收益一阶自相关 ${f.return_acf1.toFixed(3)}（应接近零）<br>` +
-      `平方收益自相关均值 ${f.squared_acf_1_10.toFixed(3)}（正数代表波动聚集）<br>` +
-      `杠杆效应 ${f.leverage.toFixed(3)}（负值代表跌后波动更大）<br>` +
-      `量价相关 ${f.volume_vol_corr.toFixed(3)}（应偏正）`;
-  } else { $('facts').textContent = '样本不足，先推进几个交易日'; }
+    const facts = await (await fetch(`/api/facts?market=${market}&stock=${stock}`)).json();
+    if (facts.ok && facts.days > 3) {
+      const f = facts.facts;
+      $('facts').innerHTML =
+        `超额峰度 ${f.kurtosis.toFixed(2)}（真实市场通常为正）<br>` +
+        `收益一阶自相关 ${f.return_acf1.toFixed(3)}（应接近零）<br>` +
+        `平方收益自相关均值 ${f.squared_acf_1_10.toFixed(3)}（正数代表波动聚集）<br>` +
+        `杠杆效应 ${f.leverage.toFixed(3)}（负值代表跌后波动更大）<br>` +
+        `量价相关 ${f.volume_vol_corr.toFixed(3)}（应偏正）`;
+    } else { $('facts').textContent = '样本不足，先推进几个交易日'; }
 
-  const risk = await (await fetch('/api/risk?window=20')).json();
-  if (risk.ok) {
-    const vols = Object.entries(risk.volatility_bps || {}).map(([k, v]) => `${nameOf(k)} ${(v/100).toFixed(2)}%`).join(' · ');
-    const corrs = (risk.correlations || []).map(c => `${nameOf(c.a)}/${nameOf(c.b)} ${c.value.toFixed(2)}`).join(' · ');
-    $('risk').innerHTML = `波动率：${vols}<br>相关性：${corrs}`;
-  }
+    const risk = await (await fetch('/api/risk?window=20')).json();
+    if (risk.ok) {
+      const vols = Object.entries(risk.volatility_bps || {}).map(([k, v]) => `${nameOf(k)} ${(v/100).toFixed(2)}%`).join(' · ');
+      const corrs = (risk.correlations || []).map(c => `${nameOf(c.a)}/${nameOf(c.b)} ${c.value.toFixed(2)}`).join(' · ');
+      $('risk').innerHTML = `波动率：${vols}<br>相关性：${corrs}`;
+    }
 
-  const bd = await (await fetch(`/api/breadth?market=${market}`)).json();
-  if (bd.ok) {
-    $('meta').textContent += ` · 涨 ${bd.advances} 跌 ${bd.declines} 中位 ${(bd.median_bps/100).toFixed(2)}%`;
+    const bd = await (await fetch(`/api/breadth?market=${market}`)).json();
+    if (bd.ok) {
+      $('meta').textContent += ` · 涨 ${bd.advances} 跌 ${bd.declines} 中位 ${(bd.median_bps/100).toFixed(2)}%`;
+    }
+    const idx = await (await fetch('/api/index')).json();
+    if (idx.ok) {
+      $('index-members').querySelector('tbody').innerHTML = (idx.members || []).map(m =>
+        `<tr><td title="${m.stock}">${nameOf(m.stock)}</td>` +
+        `<td>${(m.price/100).toFixed(2)}</td><td>${(m.weight_bp/100).toFixed(2)}%</td></tr>`).join('');
+    }
+    const ind = await (await fetch('/api/industry')).json();
+    drawLine('industry', ind.index || [], '#4cc9f0');
   }
-  const idx = await (await fetch('/api/index')).json();
-  if (idx.ok) {
-    $('index-members').querySelector('tbody').innerHTML = (idx.members || []).map(m =>
-      `<tr><td title="${m.stock}">${nameOf(m.stock)}</td>` +
-      `<td>${(m.price/100).toFixed(2)}</td><td>${(m.weight_bp/100).toFixed(2)}%</td></tr>`).join('');
-  }
-  const ind = await (await fetch('/api/industry')).json();
-  drawLine('industry', ind.index || [], '#4cc9f0');
 
   const adjustMode = ($('adjust') || {}).value || 'none';
   const kb = await (await fetch(`/api/bars?market=${market}&stock=${stock}&period=${period}&adjust=${adjustMode}`)).json();
@@ -941,8 +950,15 @@ function drawKline(bars){
   if(!bars.length){ svg.innerHTML = '<text x="16" y="40" fill="#94a3b8" font-size="13">暂时没有成交，先推进一个交易日</text>'; return; }
   const marks = causalDates;
   const w = 860, h = 280, pad = 22;
-  const lo = Math.min(...bars.map(b => b.low));
-  const hi = Math.max(...bars.map(b => b.high));
+  let lo = Math.min(...bars.map(b => b.low));
+  let hi = Math.max(...bars.map(b => b.high));
+  // 给纵轴留最小跨度，避免每秒刷新时价格小幅变动把整张图拉伸抖动
+  const minSpan = Math.max(1, Math.floor((hi + lo) * 30 / 2 / 10000));
+  if (hi - lo < minSpan) {
+    const middle = Math.floor((hi + lo) / 2);
+    lo = middle - Math.floor(minSpan / 2);
+    hi = middle + Math.floor(minSpan / 2);
+  }
   const span = Math.max(1, hi - lo);
   const step = (w - 2 * pad) / Math.max(1, bars.length);
   const left = pad;
@@ -982,7 +998,7 @@ async function post(url, body){
   const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   const data = await res.json();
   $('msg').textContent = data.message || '';
-  await refresh();
+  await refresh(false);
 }
 
 $('order-form').addEventListener('submit', e => {
