@@ -817,6 +817,12 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             })
         return {"ok": True, "market": market, "companies": rows}
 
+
+    def names(self) -> dict[str, Any]:
+        return {"ok": True,
+                "names": {code: name_of(code) for stocks in MARKETS.values() for code in stocks},
+                "profiles": {code: profile_of(code) for stocks in MARKETS.values() for code in stocks}}
+
     def admin_users(self) -> dict[str, Any]:
         users = [{"name": item.name, "role": item.role.value}
                  for item in self.users.users.values()]
@@ -1474,11 +1480,19 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px;bord
 <div class="card" id="markets"></div>
 <div class="card"><h3>审计日志</h3><div id="audit"></div></div>
 <script>
+let NAME_ADMIN = {};
+const nameOfAdmin = code => NAME_ADMIN[code] || code;
+(async () => {
+  try {
+    const data = await (await fetch('/api/names')).json();
+    NAME_ADMIN = data.names || {};
+  } catch(e) {}
+})();
 async function refresh(){
  const s = await (await fetch('/api/admin/status')).json();
  document.getElementById('clock').textContent = `第 ${s.day} 个交易日 · ${s.paused?'已暂停':'运行中'} · 速度 ${s.speed}`;
  const rows = Object.entries(s.markets).map(([k,m]) =>
-  `<tr><td>${k}</td><td>${m.last_price??'-'}</td><td>${m.trades}</td>`+
+  `<tr><td>${nameOfAdmin(k.split(':')[1] || k)}<small style="opacity:.55;margin-left:4px">${k}</small></td><td>${m.last_price??'-'}</td><td>${m.trades}</td>`+
   `<td class="${m.invariants.currency===0?'ok':'warn'}">${m.invariants.currency}</td>`+
   `<td class="${m.invariants.securities===0?'ok':'warn'}">${m.invariants.securities}</td>`+
   `<td>${m.events.length}</td><td>${m.digest}…</td></tr>`).join('');
@@ -1689,6 +1703,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/admin/users":
             self._json(self.terminal.admin_users())
+            return
+        if parsed.path == "/api/names":
+            self._json(self.terminal.names())
             return
         if parsed.path == "/api/search":
             query = parse_qs(parsed.query)

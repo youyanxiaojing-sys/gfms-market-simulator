@@ -493,6 +493,9 @@
 </div>
 <script>
 let market = 'CN';
+let NAME = {};
+let PROFILE = {};
+const nameOf = code => NAME[code] || code;
 let stock = 'AAA';
 let period = 'day';
 let causalDates = new Set();
@@ -599,8 +602,13 @@ function attachInfo(){
     if (text) label.setAttribute('data-tip', text);
   });
 }
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   attachInfo();
+  try {
+    const data = await (await fetch('/api/names')).json();
+    NAME = data.names || {};
+    PROFILE = data.profiles || {};
+  } catch(e) {}
   try {
     if (localStorage.getItem('gfms-hints-off') === '1') {
       document.body.classList.add('no-hints');
@@ -818,7 +826,7 @@ async function refresh(){
   $('price').innerHTML = `${fmt(s.last_price)} <span style="font-size:13px;color:${chg >= 0 ? 'var(--up)' : 'var(--down)'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>`;
   const tape = $('tape');
   if (tape) {
-    tape.innerHTML = `<span class="item">${s.market} · ${s.stock}</span>`
+    tape.innerHTML = `<span class="item">${s.market} · ${nameOf(s.stock)} ${s.stock}</span>`
       + `<span class="item ${chg >= 0 ? 'up' : 'down'}">${fmt(s.last_price)} ${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>`
       + `<span class="item">${s.date} · 第 ${s.day + 1} 个交易日</span>`
       + `<span class="item">涨跌停 ${(s.band ? (s.band.low/100).toFixed(2) + ' / ' + (s.band.high/100).toFixed(2) : '-')}</span>`
@@ -839,7 +847,7 @@ async function refresh(){
   $('shares').dataset.raw = String(s.account.shares || 0);
   $('shares').innerHTML = `${s.account.shares.toLocaleString()} <span style="font-size:12px;color:${pnl >= 0 ? 'var(--up)' : 'var(--down)'}">${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}</span>`;
   $('pending').textContent = s.account.pending.toLocaleString();
-  $('meta').textContent = `${s.market} ${s.stock} · ${s.date} · 第 ${s.day + 1} 个交易日`;
+  $('meta').textContent = `${s.market} ${nameOf(s.stock)} · ${s.date} · 第 ${s.day + 1} 个交易日`;
   $('dayinfo').textContent = s.finished ? ' 已到最后一个交易日' : '';
   $('totals').textContent = `本币 ${s.totals.currency} / 证券 ${s.totals.securities}`;
   $('fees').textContent = fmt(s.totals.fees);
@@ -873,7 +881,10 @@ async function refresh(){
     || '<tr><td class="muted">暂无成交</td></tr>';
 
   const wl = await (await fetch('/api/watchlist')).json();
-  $('watch-list').textContent = '自选：' + ((wl.items || []).join('、') || '空');
+  $('watch-list').textContent = '自选：' + ((wl.items || []).map(item => {
+    const parts = String(item).split(':');
+    return parts.length === 2 ? nameOf(parts[1]) : item;
+  }).join('、') || '空');
   $('alerts').textContent = (wl.triggered || []).slice(-3).join('；');
 
   const facts = await (await fetch(`/api/facts?market=${market}&stock=${stock}`)).json();
@@ -889,8 +900,8 @@ async function refresh(){
 
   const risk = await (await fetch('/api/risk?window=20')).json();
   if (risk.ok) {
-    const vols = Object.entries(risk.volatility_bps || {}).map(([k, v]) => `${k} ${(v/100).toFixed(2)}%`).join(' · ');
-    const corrs = (risk.correlations || []).map(c => `${c.a}/${c.b} ${c.value.toFixed(2)}`).join(' · ');
+    const vols = Object.entries(risk.volatility_bps || {}).map(([k, v]) => `${nameOf(k)} ${(v/100).toFixed(2)}%`).join(' · ');
+    const corrs = (risk.correlations || []).map(c => `${nameOf(c.a)}/${nameOf(c.b)} ${c.value.toFixed(2)}`).join(' · ');
     $('risk').innerHTML = `波动率：${vols}<br>相关性：${corrs}`;
   }
 
@@ -901,7 +912,8 @@ async function refresh(){
   const idx = await (await fetch('/api/index')).json();
   if (idx.ok) {
     $('index-members').querySelector('tbody').innerHTML = (idx.members || []).map(m =>
-      `<tr><td>${m.stock}</td><td>${(m.price/100).toFixed(2)}</td><td>${(m.weight_bp/100).toFixed(2)}%</td></tr>`).join('');
+      `<tr><td title="${m.stock}">${nameOf(m.stock)}</td>` +
+      `<td>${(m.price/100).toFixed(2)}</td><td>${(m.weight_bp/100).toFixed(2)}%</td></tr>`).join('');
   }
   const ind = await (await fetch('/api/industry')).json();
   drawLine('industry', ind.index || [], '#4cc9f0');
