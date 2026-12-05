@@ -666,6 +666,12 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             if speed < 1:
                 return {"ok": False, "message": "速度必须大于零"}
             self.speed = speed
+        elif action in ("halt", "resume_trading"):
+            suspended = action == "halt"
+            for link in self.multi.markets.values():
+                link.market.halted = suspended
+            self.audit.append({"kind": "halt", "suspended": suspended, "day": self.cursor})
+            return {"ok": True, "message": "已临时停牌" if suspended else "已恢复交易"}
         elif action == "jump":
             # 向前跳转等于以最高速度推进，中间每一天都完整模拟，不许跳天。
             days = int(payload.get("days", 1))
@@ -1197,6 +1203,8 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px;bord
 <h2>GFMS 管理控制台 <span style="font-size:12px;color:#f59e0b">模拟世界</span></h2>
 <div class="card">时间：
 <button onclick="act('pause')">暂停</button><button onclick="act('resume')">继续</button>
+<button onclick="act('halt')">临时停牌</button>
+<button onclick="act('resume_trading')">恢复交易</button>
 <button onclick="stepDay()">推进一天</button>
 <button onclick="stepBoundary('morning')">上午收盘</button>
 <button onclick="stepBoundary('afternoon')">下午开盘</button>

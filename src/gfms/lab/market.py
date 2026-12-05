@@ -245,7 +245,7 @@ class MarketWorld:
         self.crowd_size = int(crowd_size)
         self.crowd_activation_bps = int(crowd_activation_bps)
         self._crowd_keys: tuple[str, ...] = tuple(
-            f"crowd:{index:03d}" for index in range(min(8, self.crowd_size))
+            f"crowd:{index:03d}" for index in range(min(200, self.crowd_size))
         )
         self._exclude_from_auto = frozenset(exclude_from_auto)
         self._day_index = 0
@@ -893,6 +893,8 @@ class MarketWorld:
     ) -> list[object]:
         """玩家与代理共用的下单入口：先校验规则，再冻结，再交给撮合。"""
         agent = self._agents[agent_key]
+        if self.halted and agent_key != "__admin__":
+            return [Rejected(client_order_id, RejectReason.INVALID, ts)]
         if self.breaker_active:
             return [Rejected(client_order_id, RejectReason.CIRCUIT_BREAKER, ts)]
         if not self.ruleset.is_valid_quantity(qty):

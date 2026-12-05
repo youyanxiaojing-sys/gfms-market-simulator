@@ -34,6 +34,7 @@ def build(agent_count: int) -> tuple[MultiMarket, int]:
             90_000 + offset * 100,
             ruleset=rules, calendar=calendar, start_date=date(2026, 3, 2),
             stocks=stocks, agent_count=agent_count,
+            crowd_size=2_000, crowd_activation_bps=60,
         )
         total_agents += agent_count * len(stocks)
         for stock, world in market.worlds.items():
@@ -54,7 +55,7 @@ def main() -> int:
         per_minute = 60.0 * len(days) / elapsed
         results.append((label, len(multi.keys()), total_agents, elapsed, per_minute))
         lines.append(
-            f"{label}：{len(multi.keys())} 只股票、{total_agents} 个代理，"
+            f"{label}：{len(multi.keys())} 只股票、{total_agents} 个命名代理加每只 2000 散户，"
             f"10 个模拟日耗时 {elapsed:.2f} 秒，每分钟 {per_minute:.1f} 个模拟交易日"
         )
     target = 20.0
