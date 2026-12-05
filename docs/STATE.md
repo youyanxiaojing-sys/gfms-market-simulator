@@ -65,6 +65,7 @@
 | 事件频率量级 | 已验证（一级事件按泊松计数，实测约每日三十条，一二级占 99% 以上） | `src/gfms/core/events.py`、`tests/test_frequency.py` |
 | 冰山单 | 已验证（父单拆子单，盘口只见露出量，成交后自动补单） | `src/gfms/lab/market.py`、`tests/test_iceberg.py` |
 | 熔断与波动中断 | 已验证（单日波动触及阈值后撤单并暂停交易，次日恢复；美股规则集启用百分之五） | `src/gfms/core/ruleset.py`、`tests/test_breaker.py` |
+| 终端搜索与经济日历 | 已验证（按代码/行业搜索并切换股票；经济日历显示当日阶段与未来主指标公布；四市场标签页） | `src/gfms/server/static/index.html`、`src/gfms/server/app.py`、`tests/test_server.py` |
 | 角色与口令 | 已验证（PBKDF2 口令哈希、五类角色、管理接口与真值揭示按角色放行；单机默认关闭） | `src/gfms/server/auth.py`、`tests/test_server.py` |
 | 快照跨版本迁移 | 已验证（版本二快照可加载版本一，缺失字段补默认；过新版本拒绝） | `src/gfms/lab/snapshot.py`、`tests/test_snapshot_migration.py` |
 

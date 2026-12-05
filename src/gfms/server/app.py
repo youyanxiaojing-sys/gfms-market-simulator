@@ -768,6 +768,39 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         return {"ok": True, "message": f"已放出传闻，情绪冲击 {effect} 个基点"}
 
 
+
+    def search(self, query: str) -> dict[str, Any]:
+        text = (query or "").strip().upper()
+        hits = []
+        if text:
+            for market, stocks in MARKETS.items():
+                for stock in stocks:
+                    industry = self.markets[market].industries.get(stock, "")
+                    if text in stock or text in industry:
+                        hits.append({"market": market, "stock": stock, "industry": industry})
+        return {"ok": True, "query": query, "hits": hits[:50]}
+
+    def economic_calendar(self, market: str = "CN", days: int = 10) -> dict[str, Any]:
+        if market not in self.markets:
+            market = "CN"
+        world = self.markets[market].worlds[MARKETS[market][0]]
+        upcoming = []
+        for offset in range(max(1, min(60, days))):
+            day_index = world._day_index + offset
+            for spec in world.macro.due(day_index):
+                if spec.key in world.macro.MAJOR:
+                    upcoming.append({"in_days": offset, "indicator": spec.label,
+                                     "source": world.macro.latent(spec.key)})
+        phases = []
+        if self.days:
+            day = self.days[min(self.cursor, len(self.days) - 1)]
+            calendar = world.calendar
+            for moment in (calendar.open_ms(day), calendar.open_ms(day) + 3_600_000,
+                           calendar.close_ms(day) - 600_000, calendar.close_ms(day)):
+                phases.append({"time": calendar.local_datetime(moment).strftime("%H:%M"),
+                               "phase": calendar.phase(moment)})
+        return {"ok": True, "market": market, "phases": phases, "upcoming": upcoming}
+
     def classroom_scenarios(self) -> dict[str, Any]:
         from gfms.content.scenarios import SCENARIOS
         return {"ok": True, "scenarios": [
@@ -1306,6 +1339,15 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/sfc":
             world = self.terminal.multi.markets["CN:AAA"].market
             self._json({"ok": True, **world.sfc.summary()})
+            return
+        if parsed.path == "/api/search":
+            query = parse_qs(parsed.query)
+            self._json(self.terminal.search(query.get("q", [""])[0]))
+            return
+        if parsed.path == "/api/calendar":
+            query = parse_qs(parsed.query)
+            self._json(self.terminal.economic_calendar(query.get("market", ["CN"])[0],
+                                                       int(query.get("days", ["10"])[0])))
             return
         if parsed.path == "/api/classroom/scenarios":
             self._json(self.terminal.classroom_scenarios())

@@ -113,6 +113,35 @@ class TradingCalendar:
         self.ensure_covered(day)
         return to_epoch_ms(self._at(day, hhmm))
 
+
+    def phase(self, utc_ms: int) -> str:
+        """面向终端的细粒度阶段：盘前、开盘竞价、连续竞价、午休、收盘竞价、盘后、休市。"""
+        local = self.local_datetime(utc_ms)
+        day = local.date()
+        if not self.is_trading_day(day):
+            return "holiday"
+        first_open = time.fromisoformat(self.sessions[0].open)
+        last_close = time.fromisoformat(self.sessions[-1].close)
+        now = local.timetz().replace(tzinfo=None)
+        if now < first_open:
+            return "pre_open"
+        if now >= last_close:
+            return "post_close"
+        for index, spec in enumerate(self.sessions):
+            start = time.fromisoformat(spec.open)
+            end = time.fromisoformat(spec.close)
+            if start <= now < end:
+                if index == 0 and (now.hour * 60 + now.minute) - (start.hour * 60 + start.minute) < 5:
+                    return "open_auction"
+                if index == len(self.sessions) - 1 and (end.hour * 60 + end.minute) - (now.hour * 60 + now.minute) <= 5:
+                    return "close_auction"
+                return "continuous"
+            if index < len(self.sessions) - 1:
+                nxt = time.fromisoformat(self.sessions[index + 1].open)
+                if end <= now < nxt:
+                    return "lunch"
+        return "closed"
+
     def session_windows(self, day: date) -> tuple[tuple[int, int], ...]:
         return tuple((self.session_ms(day, spec.open), self.session_ms(day, spec.close)) for spec in self.sessions)
 

@@ -816,3 +816,26 @@ def test_auth_roles_gate_reveal_and_admin() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_search_and_economic_calendar_endpoints() -> None:
+    server, base = start_server()
+    try:
+        hits = get_json(base + "/api/search?q=AAA")
+        assert hits["ok"] is True and hits["hits"]
+        assert hits["hits"][0]["stock"] == "AAA"
+
+        from urllib.parse import quote
+        industry = get_json(base + "/api/search?q=" + quote("科技"))
+        assert industry["ok"] is True and industry["hits"]
+
+        calendar = get_json(base + "/api/calendar?market=CN&days=10")
+        assert calendar["ok"] is True
+        assert calendar["phases"]
+        assert {item["phase"] for item in calendar["phases"]} & {
+            "pre_open", "open_auction", "continuous", "lunch", "close_auction", "post_close"
+        }
+        assert isinstance(calendar["upcoming"], list)
+    finally:
+        server.shutdown()
+        server.server_close()

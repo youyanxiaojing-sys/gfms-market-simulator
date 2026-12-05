@@ -43,8 +43,15 @@
     <span class="tabs">
       <button id="tab-CN" class="active" onclick="switchMarket('CN')">A 股</button>
       <button id="tab-US" onclick="switchMarket('US')">美股</button>
+      <button id="tab-JP" onclick="switchMarket('JP')">日本</button>
+      <button id="tab-EU" onclick="switchMarket('EU')">欧洲</button>
     </span>
     <span class="tabs" id="stock-tabs"></span>
+    <input id="search" list="search-list" placeholder="搜索代码/行业" style="width:130px"
+           oninput="doSearch(this.value)" onchange="pickSearch(this.value)">
+    <datalist id="search-list"></datalist>
+    <button onclick="showCalendar()">经济日历</button>
+    <div id="calendar-panel" class="muted" style="display:none"></div>
     <span class="muted" id="meta"></span>
   </header>
 
@@ -209,6 +216,32 @@ function switchMarket(key){
 
 function switchStock(key){ stock = key; refresh(); }
 
+async function doSearch(query){
+  if(!query){ return; }
+  try{
+    const data = await (await fetch('/api/search?q=' + encodeURIComponent(query))).json();
+    document.getElementById('search-list').innerHTML = (data.hits || []).map(h =>
+      `<option value="${h.market}:${h.stock}">${h.industry}</option>`).join('');
+  }catch(e){}
+}
+function pickSearch(value){
+  if(!value || value.indexOf(':') < 0){ return; }
+  const [marketKey, stockKey] = value.split(':');
+  switchMarket(marketKey);
+  switchStock(stockKey);
+}
+async function showCalendar(){
+  const panel = document.getElementById('calendar-panel');
+  try{
+    const data = await (await fetch('/api/calendar?market=' + market)).json();
+    const phases = (data.phases || []).map(p => `${p.time} ${p.phase}`).join(' ｜ ');
+    const upcoming = (data.upcoming || []).length
+      ? data.upcoming.map(u => `${u.in_days} 天后：${u.indicator}`).join('；')
+      : '未来十个交易日没有主指标公布';
+    panel.innerHTML = `<b>今日阶段</b>：${phases}<br><b>经济数据</b>：${upcoming}`;
+    panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+  }catch(e){ panel.textContent = '日历加载失败'; panel.style.display = 'block'; }
+}
 async function refresh(){
   const s = await (await fetch(`/api/state?market=${market}&stock=${stock}`)).json();
   const m = s.metrics || {};
