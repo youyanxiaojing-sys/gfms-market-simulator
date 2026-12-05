@@ -1,8 +1,8 @@
 GFMS 全量验收汇总
-生成时间：2026-12-05 22:31:13
+生成时间：2026-12-05 22:36:44
 
 通过  A1 完整交易：tests/test_market.py::test_a1_player_buys_partially_cancels_and_sells（0.8s）
-通过  A2 撮合百万条差分：tests/test_differential.py::test_differential_one_million_commands（60.7s）
+通过  A2 撮合百万条差分：tests/test_differential.py::test_differential_one_million_commands（60.9s）
 通过  A3 账本守恒：30 个模拟日，货币与证券总额均为零
 通过  A4 无头自主运行：10 个模拟日，价格与成交持续产生
 通过  A5 时间控制：暂停/变速/单步/跳转与连续运行摘要一致
@@ -20,8 +20,8 @@ GFMS 全量验收汇总
 通过  A17 离线：tests/test_offline.py（0.8s）
 通过  A18 恢复：tests/test_crash_recovery.py（1.1s）
 通过  A19 对照实验：tests/test_experiment.py（2.7s）
-通过  A20 教学功能：scripts/teaching_gate.py（11.8s）
-通过  A21 双端：tests/test_terminal_ui.py（6.2s）
+通过  A20 教学功能：scripts/teaching_gate.py（11.6s）
+通过  A21 双端：tests/test_terminal_ui.py（6.3s）
 通过  A22 长跑：tests/test_long_run.py（8.4s）
 
-通过 22/22，耗时 97.6 秒
+通过 22/22，耗时 97.7 秒

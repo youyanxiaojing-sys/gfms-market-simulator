@@ -801,6 +801,17 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                                "phase": calendar.phase(moment)})
         return {"ok": True, "market": market, "phases": phases, "upcoming": upcoming}
 
+
+    def classroom_export(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """把课堂评分导出成 CSV 文本，教师可直接贴进表格或作为讨论材料。"""
+        result = self.classroom_run(payload)
+        rows = ["学生,收益,波动,风险调整,成交笔数,运气百分位"]
+        for item in result["students"]:
+            rows.append(",".join(str(item[key]) for key in
+                                 ("name", "return", "volatility", "risk_adjusted", "trades", "luck_percentile")))
+        return {"ok": True, "filename": "classroom-scores.csv",
+                "content": "\n".join(rows) + "\n"}
+
     def classroom_scenarios(self) -> dict[str, Any]:
         from gfms.content.scenarios import SCENARIOS
         return {"ok": True, "scenarios": [
@@ -1111,7 +1122,8 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px;bord
 种子 <input id="seed" type="number" value="20261202" style="width:130px">
 天数 <input id="days" type="number" value="60" style="width:70px">
 学生 <input id="students" type="text" value="学生甲,学生乙" style="width:220px">
-<button onclick="runClass()">运行课堂</button><span id="msg" class="muted"></span></div>
+<button onclick="runClass()">运行课堂</button>
+<button onclick="exportScores()">导出评分 CSV</button><span id="msg" class="muted"></span></div>
 <div class="card"><b>评分</b>（风险调整后表现，含运气百分位）
 <table><thead><tr><th>学生</th><th>收益</th><th>波动</th><th>风险调整</th><th>成交笔数</th><th>运气百分位</th></tr></thead>
 <tbody id="rows"></tbody></table></div>
@@ -1120,6 +1132,14 @@ async function get(path){const r=await fetch(path);return r.json();}
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json();}
 (async()=>{const d=await get('/api/classroom/scenarios');
  document.getElementById('scenarios').innerHTML=d.scenarios.map(s=>`<div>· <b>${s.name}</b> —— ${s.mechanism}<br><span class="muted">目标：${s.goal}｜问题：${s.questions.join(' / ')}</span></div>`).join('');})();
+async function exportScores(){
+ const seed=+document.getElementById('seed').value, days=+document.getElementById('days').value;
+ const students=document.getElementById('students').value.split(',').map(x=>x.trim()).filter(Boolean);
+ const d=await post('/api/classroom/export',{seed,days,students});
+ if(!d.ok){ document.getElementById('msg').textContent=d.message; return; }
+ const blob=new Blob([d.content],{type:'text/csv;charset=utf-8'});
+ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=d.filename; a.click();
+}
 async function runClass(){
  const seed=+document.getElementById('seed').value, days=+document.getElementById('days').value;
  const students=document.getElementById('students').value.split(',').map(x=>x.trim()).filter(Boolean);
@@ -1459,6 +1479,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/admin/time": self.terminal.admin_time,
             "/api/admin/boundary": self.terminal.advance_boundary,
             "/api/classroom/run": self.terminal.classroom_run,
+            "/api/classroom/export": self.terminal.classroom_export,
             "/api/admin/inject": self.terminal.admin_inject,
             "/api/admin/batch": self.terminal.admin_batch,
             "/api/admin/region": self.terminal.admin_region,

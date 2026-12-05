@@ -91,6 +91,7 @@
 | 全量验收汇总 | 已验证（A1–A22 全部真执行，22/22 通过，约 87 秒） | `scripts/acceptance.py`、`docs/evidence/acceptance.txt` |
 | 教学层门禁（A20） | 已验证（蝴蝶、蒙特卡洛、运气技能、反事实、情景复盘五项串跑，证据 teaching-gate.txt） | `scripts/teaching_gate.py` |
 | 情景运行器 | 已验证（十二个情景按配置跑通、结果与引导问题可查，/api/scenario） | `src/gfms/lab/scenario_run.py`、`tests/test_scenario_run.py` |
+| 课堂评分导出 | 已验证（教师页一键导出 CSV：收益、波动、风险调整、成交笔数、运气百分位） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 教学工具与情景库 | 已验证（情景库、蒙特卡洛、运气百分位、蝴蝶实验；教师控制台 /teacher 可开课、跑课堂、出风险调整评分与运气百分位） | `src/gfms/lab/classroom.py`、`src/gfms/server/app.py`、`tests/test_server.py` |
 | 双端操作（A21） | 部分实现（桌面与手机宽度均可下单、撤单、推进；手机端截图人工核对） | `tests/test_terminal_ui.py` |
 | 世界线分叉 | 部分实现（历史快照分叉、可带预设扰动、原线不变、管理页可选日与预设并显示两边末价） | `src/gfms/lab/worldline.py`、`tests/test_worldline.py` |

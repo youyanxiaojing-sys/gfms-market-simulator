@@ -839,3 +839,18 @@ def test_search_and_economic_calendar_endpoints() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_classroom_export_returns_csv() -> None:
+    server, base = start_server()
+    try:
+        data = post_json(base + "/api/classroom/export",
+                         {"seed": 9, "days": 20, "students": ["学生甲", "学生乙"]})
+        assert data["ok"] is True
+        assert data["filename"].endswith(".csv")
+        lines = data["content"].strip().splitlines()
+        assert lines[0].startswith("学生")
+        assert len(lines) == 3
+    finally:
+        server.shutdown()
+        server.server_close()
