@@ -43,7 +43,7 @@
 | 多市场容器与跨市场传导 | 部分实现（按收盘时刻排序、信息按系数传导、A13 端到端已验证、跨币种换汇；资金流未做） | `src/gfms/lab/multi.py`、`tests/test_multi.py` |
 | 关系图与延迟传播 | 部分实现（边符号/弹性/滞后/饱和；节点仍只有事件与市场两级） | `src/gfms/core/graph.py`、`tests/test_graph.py` |
 | 财报与预期差 | 部分实现（市场级季度财报、分析师偏差、意外漂移；个股财报未做） | `src/gfms/core/earnings.py`、`tests/test_earnings.py` |
-| 宏观潜状态与公布修订 | 已验证（15 个潜变量、36 项按日历错峰公布的指标、修订追加版本；全球因子与六部门 SFC 未做） | `src/gfms/core/macro.py`、`tests/test_macro.py`、`tests/test_macro_breadth.py` |
+| 宏观潜状态与公布修订 | 已验证（15 个潜变量、36 项错峰公布指标、修订追加；信贷条件经投资渠道影响产出缺口；六部门 SFC 另行建模） | `src/gfms/core/macro.py`、`tests/test_macro.py`、`tests/test_macro_breadth.py` |
 | 债券模型价格与持仓 | 已验证（模型价交易、股/债/现金三分法配置、双单元过账平衡） | `src/gfms/core/bonds.py`、`tests/test_bonds.py` |
 | 外汇模型与跨市场换汇 | 已验证（整数汇率、有界变动、点差、两个市场各自记账且平衡） | `src/gfms/core/fx.py`、`tests/test_fx.py` |
 | 价格冲击（A11） | 已验证（大单扫档、小单不扫档） | `tests/test_price_impact.py` |

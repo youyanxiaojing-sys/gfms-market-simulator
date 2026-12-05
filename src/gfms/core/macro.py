@@ -43,7 +43,12 @@ class MacroState:
             0,
             1_500,
         )
-        self.output_gap_bps = clamp(self.output_gap_bps * 9 // 10 + shock_bps, -1_000, 1_000)
+        # 产出缺口除了外生冲击，还受信贷条件与融资成本驱动（金融到实体的投资渠道）。
+        credit_impulse = self.credit_growth_bps // 100 - self.policy_rate_bps // 150
+        self.output_gap_bps = clamp(
+            self.output_gap_bps * 9 // 10 + shock_bps + credit_impulse,
+            -1_000, 1_000,
+        )
         target = (
             self.neutral_rate_bps
             + self.inflation_bps
