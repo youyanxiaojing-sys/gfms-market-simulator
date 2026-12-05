@@ -264,6 +264,8 @@ class MarketWorld:
         self._sub_price_days = 0
         self.intervention_count = 0  # 管理员强制注入的次数，进入实验元数据
         self.vol_memory_bps = 0  # 波动记忆，慢衰减，形成波动聚集
+        self.vol_fast_bps = 0    # 近期波动（快）
+        self.vol_slow_bps = 0    # 长期波动（慢），用来算相对波动倍数
         # 复权事件：(日序号, 拆股倍数)。后复权乘历史，前复权除未来。
         self.adjust_events: list[tuple[int, int]] = []
         # 多尺度反馈：金融冲击经过不同滞后才进入实体经济（任务书 5.5 / A14）。
@@ -409,12 +411,21 @@ class MarketWorld:
     def _begin_day(self, day: date):
         self._unlock_pending(day)
         risk_gen = self.rng.ephemeral("world", "risk", day.isoformat())
-        fear = max(-25, min(25, -self._last_return_bps // 20))
+        # 方向性恐慌只保留很小的分量，否则会在上涨日抵消波动反馈，
+        # 让“大波动后继续大波动”的通道失效。
+        fear = max(-10, min(10, -self._last_return_bps // 40))
         # 已实现波动会抬高恐惧，这是波动聚集的结构性来源，不是外加噪声。
         self.vol_memory_bps = (self.vol_memory_bps * 47 + abs(self._last_return_bps) * 3) // 50
-        realized = min(60, self.vol_memory_bps // 4)
+        self.vol_fast_bps = (self.vol_fast_bps * 6 + abs(self._last_return_bps) * 4) // 10
+        self.vol_slow_bps = (self.vol_slow_bps * 19 + abs(self._last_return_bps)) // 20
+        # 已实现波动只按“相对常态的偏离”影响风险偏好，否则风险会一路顶到上限，
+        # 变成一个常数，波动反馈也就失效了。
+        # 直接看昨天的绝对涨跌，大波动立刻抬高风险偏好，随后几天慢慢回落，
+        # 这是波动聚集的反馈通道。
+        realized = max(-20, min(35, (abs(self._last_return_bps) - 40) // 6))
         self.risk = max(5, min(200, self.risk + self.risk_bias + (50 - self.risk) // 10
                                + fear + realized + int(risk_gen.integers(-10, 11))))
+        self.risk = max(5, min(200, self.risk))
 
         macro_shock = clamp((self.risk - 50) // 2 - self._last_return_bps // 10, -200, 200)
         self.macro.state.step(macro_shock)
@@ -549,19 +560,14 @@ class MarketWorld:
             agent = self._agents[key]
             gate = self.rng.ephemeral("agent", key, "fundamental", day.isoformat())
             shock_bps = int(gate.integers(-25, 26))
-            # 事件冲击当天一次性计入，之后只留四分之一的余波：
-            # 价格跳空而不是连续多天同向漂移，避免人为制造收益自相关。
-            visible_event_drift = 0
-            for event in self.events.active:
-                if self.events.prototypes[event.prototype_key].level > agent.attention:
-                    continue
-                effect = event.current_effect_bps()
-                if event.day_index == self._day_index:
-                    visible_event_drift += effect
-                else:
-                    visible_event_drift += effect // 4
-            # 单日事件冲击封顶：真实市场里涨停跌停之外很少有整日四百个基点的漂移
-            visible_event_drift = max(-200, min(200, visible_event_drift))
+            # 事件影响在存续期内持续计入（带恢复曲线），这是波动聚集的来源之一；
+            # 单日封顶避免极端原型把整日漂移拉到几百个基点。
+            visible_event_drift = sum(
+                event.current_effect_bps()
+                for event in self.events.active
+                if self.events.prototypes[event.prototype_key].level <= agent.attention
+            )
+            visible_event_drift = max(-250, min(250, visible_event_drift))
             network_drift = drift_bps - self.events.daily_drift_bps()
             # 传闻：注意力越低越容易信，澄清后情绪清零
             sentiment = self.rumor_sentiment_bps * max(0, 6 - agent.attention) // 3
@@ -579,7 +585,9 @@ class MarketWorld:
                 continue
             # 注意力随波动上升：高波动时代理更频繁地看盘下单，形成波动聚集的结构性反馈。
             extra = 2 if self.risk > 90 else (1 if self.risk > 50 else 0)
-            if self.vol_memory_bps > 60 or abs(self._last_return_bps) > 80:
+            extra += min(2, max(0, self.risk - 100) // 40)
+            vol_ratio = self.vol_fast_bps * 100 // max(20, self.vol_slow_bps)
+            if vol_ratio > 130:
                 extra += 1
             for index in range(int(gate.integers(1, 3)) + extra):
                 start, end = windows[int(gate.integers(0, len(windows)))]
@@ -691,8 +699,9 @@ class MarketWorld:
         if not self.crowd_size or not self._crowd_keys:
             return
         gen = self.rng.ephemeral("crowd", "activation", day.isoformat())
+        vol_ratio = self.vol_fast_bps * 100 // max(20, self.vol_slow_bps)
         mean = (self.crowd_size * self.crowd_activation_bps * (50 + self.risk)
-                * (100 + min(200, self.vol_memory_bps)) // 10_000_000_000)
+                * min(300, max(60, vol_ratio)) // 10_000_000)
         activated = int(gen.poisson(max(0.0, float(mean))))
         activated = min(activated, self.crowd_size)
         for index in range(activated):
@@ -942,6 +951,21 @@ class MarketWorld:
             qty = self.ruleset.lot_size * max(1, 4 - self.vol_memory_bps // 150)
             bid = self._round_tick(max(low, center - spread))
             ask = self._round_tick(max(low, min(high, center + spread)))
+            vol_ratio = self.vol_fast_bps * 100 // max(20, self.vol_slow_bps)
+            if vol_ratio > 220:
+                # 极端波动下做市商完全撤离，流动性瞬间消失
+                return
+            if vol_ratio > 145 or abs(skew_bps) > 150:
+                # 压力时只报能减少库存的一侧
+                if skew_bps > 0:
+                    self.place_order(key, Side.SELL, qty, price=ask,
+                                     client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:a",
+                                     ts=ts, previous_close=mid)
+                else:
+                    self.place_order(key, Side.BUY, qty, price=bid,
+                                     client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:b",
+                                     ts=ts, previous_close=mid)
+                return
             self.place_order(key, Side.BUY, qty, price=bid, client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:b", ts=ts, previous_close=mid)
             self.place_order(key, Side.SELL, qty, price=ask, client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:a", ts=ts, previous_close=mid)
             return
@@ -950,7 +974,8 @@ class MarketWorld:
         is_market = int(gen.integers(0, 10)) == 0
         qty = self.ruleset.lot_size * int(gen.integers(2, 8))
         # 风险偏好越高，单笔仓位越大：这是波动聚集的资金面来源
-        qty *= 1 + min(3, self.risk // 70) + min(14, self.vol_memory_bps // 50)
+        vol_ratio = self.vol_fast_bps * 100 // max(20, self.vol_slow_bps)
+        qty *= 1 + min(8, self.risk // 25) + min(6, max(0, vol_ratio - 100) // 15)
 
         if agent.kind == "trend":
             recent = self.closes[-5:]
@@ -1065,9 +1090,7 @@ class MarketWorld:
             side = Side.BUY if deviation > 0 else Side.SELL
             qty = self.ruleset.lot_size * max(1, 120 // max(vol_bps, 1))
         else:
-            # 噪声代理带一点短期反转，抵消放大仓位带来的动量
-            tilt = max(-10, min(10, -self._last_return_bps // 40))
-            side = Side.BUY if int(gen.integers(0, 100)) < 50 + tilt else Side.SELL
+            side = Side.BUY if int(gen.integers(0, 2)) == 0 else Side.SELL
 
         # 只有价值型锚在基本面上，其余形态锚在当前市价，避免把价格系统性地拉回基本面。
         anchor = agent.fundamental if agent.kind == "value" else mid
@@ -1144,7 +1167,14 @@ class MarketWorld:
             # 下跌之后提高维持比例，逼出更多强平，让坏消息放大成更高的未来波动。
             maintenance = 20 + self.maintenance_bonus + self.risk // 5 + (20 if self._last_return_bps < -150 else 0)
             if position > 0 and equity * 100 < position * maintenance:
-                qty = max(self.ruleset.lot_size, shares // 4 // self.ruleset.lot_size * self.ruleset.lot_size)
+                shortfall = position * maintenance // 100 - equity
+                if self._last_return_bps < -150:
+                    # 连续下跌触发清仓式强平，形成踩踏级联
+                    qty = shares
+                else:
+                    needed = max(self.ruleset.lot_size, shortfall * 100 // max(1, mid))
+                    qty = min(shares, needed // self.ruleset.lot_size * self.ruleset.lot_size)
+                    qty = max(self.ruleset.lot_size, qty)
                 self.place_order(
                     agent.key,
                     Side.SELL,
@@ -1604,6 +1634,7 @@ class MarketWorld:
             "interventions": self.intervention_count,
             "adjust_events": list(self.adjust_events),
             "vol_memory_bps": self.vol_memory_bps,
+            "vol_ratio": self.vol_fast_bps * 100 // max(20, self.vol_slow_bps),
             "sfc_money": self.sfc.money_created - self.sfc.money_destroyed,
             "news_count": len(self.news),
             "rng": self.rng.light_state(),

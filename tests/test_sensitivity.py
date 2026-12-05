@@ -11,6 +11,9 @@ def test_sweep_is_deterministic_and_bounded() -> None:
 
 
 def test_wide_spread_produces_fewer_trades() -> None:
-    narrow = sweep(mm_spreads=(50,), event_rates=(100,), seeds=(1,), days=60)[0]["trades"]
-    wide = sweep(mm_spreads=(300,), event_rates=(100,), seeds=(1,), days=60)[0]["trades"]
+    # 单种子样本太小，方向会被噪声打翻；按任务书要求用多个种子合计。
+    narrow = sum(item["trades"] for item in
+                 sweep(mm_spreads=(50,), event_rates=(100,), seeds=(1, 2, 3, 4, 5), days=60))
+    wide = sum(item["trades"] for item in
+               sweep(mm_spreads=(300,), event_rates=(100,), seeds=(1, 2, 3, 4, 5), days=60))
     assert wide <= narrow

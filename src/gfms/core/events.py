@@ -82,7 +82,7 @@ class EventInstance:
         elif self.remaining_days == 1:
             self.remaining_days = 0
             self.lifecycle = Lifecycle.RESOLVING
-            self.recovery_left = 2
+            self.recovery_left = 4  # 恢复曲线拉长到四天，影响逐步消退而不是立刻消失
         else:
             self.lifecycle = Lifecycle.ENDED
 

@@ -64,7 +64,7 @@
 | 事件频率统计 | 已验证（按等级计数、每日频率、一二级占比，/api/events/stats） | `src/gfms/core/eventstats.py`、`tests/test_eventstats.py` |
 | 新闻文本多变体与重复率 | 部分实现（核心三类各三套变体，按事件号确定性选；重复率接口） | `src/gfms/core/news.py`、`tests/test_events.py` |
 | 新闻披露 | 部分实现（来源类型、可信度、公布延迟；尚未接代理注意力） | `src/gfms/core/news.py`、`tests/test_events.py` |
-| 典型事实统计 | 部分实现（三十种子×1250 日完整口径：峰度 52.1、收益自相关 0.016、量价 +0.326 通过；平方收益自相关 0.041 未达 0.05；杠杆 −0.079 方向正确） | `docs/evidence/research-report.txt`、`docs/adr/ADR-0006-typical-facts-calibration.md` |
+| 典型事实统计 | 已验证（三十种子×1250 日完整口径：峰度 49.9、收益自相关 0.034、平方收益自相关 0.058、杠杆 −0.08、量价 +0.32，五项接受带全部通过） | `docs/evidence/research-report.txt`、`docs/adr/ADR-0006-typical-facts-calibration.md` |
 | 性能基准 | 已验证（修复摘要平方级开销后，单种子五个模拟年约六秒） | `docs/REPORT-phase2-progress.md` |
 | 反事实归因（近似） | 部分实现（同种子重跑、禁用事件对比；快照分叉未做） | `src/gfms/lab/counterfactual.py`、`tests/test_counterfactual.py` |
 | 解释引擎（因果链） | 部分实现（成交级因果链：撮合、结算、事件、传导记录带日期与基点、宏观、披露；反事实归因未做） | `src/gfms/core/explain.py`、`tests/test_explain.py` |
