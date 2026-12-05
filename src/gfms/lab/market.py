@@ -738,6 +738,15 @@ class MarketWorld:
                    idempotency_key=f"genesis:crowd:sec:{key}")
         return agent
 
+
+    def news_tone(self) -> int:
+        """最近几条披露的平均倾向（基点）：正数偏利好，负数偏利空。散户据此加仓或减仓。"""
+        recent = [item.true_effect_bps for item in self.news[-5:]]
+        if not recent:
+            return 0
+        average = sum(recent) // len(recent)
+        return max(-15, min(15, average // 20))
+
     def _schedule_crowd(self, day: date, windows: list[tuple[int, int]]) -> None:
         """按泊松到达抽取当天被激活的散户，未激活的个体完全不计算。"""
         if not self.crowd_size or not self._crowd_keys:
@@ -761,9 +770,10 @@ class MarketWorld:
                     self._exclude_from_auto = frozenset(set(self._exclude_from_auto) | {key})
             start, end = windows[int(gen.integers(0, len(windows)))]
             when = start + int(gen.integers(0, max(1, end - start)))
-            # 散户整体偏反向：昨天跌了更容易买，避免群体变成动量放大器
+            # 散户整体偏反向：昨天跌了更容易买；新闻情绪会额外推动买或卖
             tilt = max(-15, min(15, -self._last_return_bps // 30))
-            side = "buy" if int(gen.integers(0, 100)) < 50 + tilt else "sell"
+            tone = self.news_tone()
+            side = "buy" if int(gen.integers(0, 100)) < 50 + tilt + tone else "sell"
             qty = self.ruleset.lot_size * int(gen.integers(1, 4))
 
             offset = int(gen.integers(-6, 7)) * self.ruleset.tick_size

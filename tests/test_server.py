@@ -859,12 +859,15 @@ def test_classroom_export_returns_csv() -> None:
 def test_policy_action_moves_rate_and_bond_with_audit() -> None:
     server, base = start_server()
     try:
+        post_json(base + "/api/tick", {"minutes": 1})
         before = get_json(base + "/api/state")
         result = post_json(base + "/api/admin/policy",
                            {"market": "CN", "stock": "AAA", "action": "raise", "bps": 50})
         assert result["ok"] is True
-        assert result["after"]["policy_rate_bps"] == result["before"]["policy_rate_bps"] + 50
-        assert result["after"]["bond_yield_bps"] >= result["before"]["bond_yield_bps"]
+        policy = result["rows"][0]["policy_rate"]
+        bond = result["rows"][0]["bond_yield"]
+        assert policy[1] == policy[0] + 50
+        assert bond[1] >= bond[0]
         status = get_json(base + "/api/admin/status")
         assert any(item["kind"] == "policy" for item in status["audit"])
     finally:

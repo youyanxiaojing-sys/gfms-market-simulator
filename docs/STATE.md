@@ -51,6 +51,8 @@
 | 价格冲击（A11） | 已验证（大单扫档、小单不扫档） | `tests/test_price_impact.py` |
 | 公司行为（分红 / 停牌 / 拆股 / 退市） | 已验证（分红、停牌、二比一拆股、连续低价退市；增发未做） | `src/gfms/lab/market.py`、`tests/test_corporate.py` |
 | 保证金、强平与融券 | 已验证（动态维持比例、借款与融券上限、强平；默认人群含两个杠杆代理，与波动去杠杆联动） | `src/gfms/lab/market.py`、`tests/test_margin.py` |
+| 行业间联动网络 | 已验证（能源→材料→工业→消费、金融→工业等默认连边，冲击按弹性与滞后逐跳传导；有网与无网对照实测材料股基本面 9213 vs 9830） | `src/gfms/lab/stockmarket.py`、`tests/test_industry_network.py` |
+| 新闻情绪影响散户 | 已验证（最近五条披露的平均倾向进入散户买卖概率，利好偏买、利空偏卖） | `src/gfms/lab/market.py`、`tests/test_industry_network.py` |
 | 行业分层与行业指数 | 部分实现（股票归属行业、行业冲击只打成员、行业间按弹性与滞后传导、行业指数接口与终端走势图；行业级事件原型已建） | `src/gfms/lab/stockmarket.py`、`tests/test_stockmarket.py` |
 | 区域级事件与多跳传播 | 部分实现（港口停运、区域洪涝原型；冲击沿关系图逐跳滞后衰减；大冲击多跳外溢；区域事件按各股暴露度打折） | `src/gfms/core/graph.py`、`tests/test_stockmarket.py` |
 | 企业级事件原型 | 部分实现（火灾/召回/扩产三类，仅多股票市场启用；无企业财报联动） | `src/gfms/lab/market.py`、`tests/test_validate.py` |

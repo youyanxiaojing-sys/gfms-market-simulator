@@ -17,6 +17,15 @@ from .market import MarketWorld
 
 
 class StockMarket:
+    # 默认行业网络：能源先打材料，材料打工业，工业打消费，金融收紧打工业。
+    # 没有这张网，行业之间就是各涨各的，联动无从谈起。
+    default_links = (
+        ("能源", "材料", 60, 1), ("能源", "公用事业", 70, 0),
+        ("材料", "工业", 50, 1), ("工业", "消费", 30, 2),
+        ("金融", "工业", 40, 1), ("科技", "消费", 35, 1),
+        ("工业", "材料", 25, 2), ("消费", "科技", 20, 2),
+    )
+
     def __init__(
         self,
         master_seed: int,
@@ -55,7 +64,12 @@ class StockMarket:
 
         self.macro = MacroBook()
         self.graph = InfluenceGraph()
-        self.industries = dict(industries or {stock: "综合" for stock in stocks})
+        if industries:
+            self.industries = dict(industries)
+        else:
+            from gfms.content.universe import INDUSTRY_OF
+            self.industries = {stock: INDUSTRY_OF.get(stock, "综合") for stock in stocks}
+
         # 自由流通比例（百分比）。指数按自由流通市值加权，而不是等权。
         self.float_ratios = dict(float_ratios or {stock: 100 for stock in stocks})
         self.industry_edges: list[tuple[str, str, int, int]] = []  # 源行业, 目标行业, 弹性%, 滞后天数
@@ -82,6 +96,16 @@ class StockMarket:
                 crowd_size=crowd_size,
                 crowd_activation_bps=crowd_activation_bps,
             )
+
+        self._link_default_industries()
+
+    def _link_default_industries(self) -> None:
+        for source, target, elasticity, lag in self.default_links:
+            for source_stock in self.industry_members(source):
+                for target_stock in self.industry_members(target):
+                    self.graph.add(Edge(source_stock, target_stock, 1, elasticity,
+                                        lag_days=lag, max_abs_bps=150))
+                    self.industry_edges.append((source, target, elasticity, lag))
 
     def stocks(self) -> tuple[str, ...]:
         return tuple(self.worlds)

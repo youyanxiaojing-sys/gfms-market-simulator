@@ -684,7 +684,6 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             "markets": {
                 key: {
                     "last_price": world.book.last_price(),
-            "quote": quote,
                     "trades": len(world.trades),
                     "events": [
                         {"id": e.event_id, "prototype": e.prototype_key, "left": e.remaining_days,
