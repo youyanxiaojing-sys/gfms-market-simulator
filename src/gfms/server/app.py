@@ -1046,6 +1046,10 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         targets = list(self.markets) if scope == "all" else [market_key]
         if action not in ("raise", "cut", "set"):
             return {"ok": False, "message": "未知政策动作"}
+        # 若当天还没开盘，先把世界推进一分钟，确保有订单簿可以即时反映政策
+        if self.cursor < len(self.days):
+            if any(link.market._day_state is None for link in self.multi.markets.values()):
+                self.multi.tick(self.days[self.cursor], 1)
         rows = []
         for name in targets:
             market = self.markets[name]
@@ -1057,7 +1061,9 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 state.policy_rate_bps = max(0, min(1_500, state.policy_rate_bps - abs(bps)))
             else:
                 state.policy_rate_bps = max(0, min(1_500, bps))
+            delta = state.policy_rate_bps - before_rate
             bond_before = gold_before = bond_after = gold_after = 0
+            price_before = price_after = None
             for world in market.worlds.values():
                 if not bond_before:
                     bond_before = world.bond.yield_bps
@@ -1065,6 +1071,10 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 world.bond.yield_bps = max(10, min(2_000, 50 + state.policy_rate_bps + world.risk // 10))
                 # 黄金即时重定价：加息超出预期→金价下跌；降息→上涨
                 world.gold.advance(state.policy_rate_bps, state.inflation_bps, world.risk)
+                # 股票即时重估并重新撮合，K 线当场反映政策变化
+                moved = world.apply_rate_shock(delta)
+                if price_before is None:
+                    price_before, price_after = moved["price_before"], moved["price_after"]
                 if not bond_after:
                     bond_after = world.bond.yield_bps
                     gold_after = world.gold.price_cents
@@ -1076,12 +1086,15 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 "policy_rate": [before_rate, state.policy_rate_bps],
                 "bond_yield": [bond_before, bond_after],
                 "gold": [gold_before, gold_after],
+                "price": [price_before, price_after],
             })
         first = rows[0]
         gold_move = (first["gold"][1] - first["gold"][0]) * 100 // max(1, first["gold"][0])
         chain = (f"{first['market']} 政策利率 {first['policy_rate'][0]/100:.2f}% → {first['policy_rate'][1]/100:.2f}%，"
                  f"债券收益率 {first['bond_yield'][0]/100:.2f}% → {first['bond_yield'][1]/100:.2f}%，"
-                 f"黄金 {first['gold'][0]/100:.0f} → {first['gold'][1]/100:.0f}（{gold_move:+.2f}%）。"
+                 f"黄金 {first['gold'][0]/100:.0f} → {first['gold'][1]/100:.0f}（{gold_move:+.2f}%），"
+                 f"{name_of(MARKETS[first['market']][0])} "
+                 f"{(first['price'][0] or 0)/100:.2f} → {(first['price'][1] or 0)/100:.2f}。"
                  "信贷、汇率与基本面会在接下来的交易日继续传导。")
         if scope == "all":
             chain = "全部市场：" + chain

@@ -986,3 +986,21 @@ def test_stock_names_and_search_by_name() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_policy_hike_reprices_fundamentals_immediately() -> None:
+    server, base = start_server()
+    try:
+        post_json(base + "/api/step", {})
+        terminal = server.RequestHandlerClass.terminal
+        world = terminal.cn.worlds["AAA"]
+        before = world.agent("agent:001").fundamental
+        result = post_json(base + "/api/admin/policy",
+                           {"market": "CN", "action": "raise", "bps": 100})
+        assert result["ok"] is True
+        assert world.agent("agent:001").fundamental < before
+        assert world.book.last_price() is not None
+        assert result["rows"][0]["price"][0] is not None
+    finally:
+        server.shutdown()
+        server.server_close()

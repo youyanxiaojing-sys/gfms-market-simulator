@@ -107,7 +107,12 @@
   #trades,#index-members,#facts,#risk,#limits,#news{padding-bottom:16px}
   .news-item{padding:6px 0;border-bottom:1px solid var(--line-soft);display:flex;flex-direction:column;gap:2px;line-height:1.5}
   .news-item .src{font-size:10px;color:var(--accent-2);letter-spacing:.08em;opacity:.85}
-  .bottom-grid{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:10px;margin-top:10px}
+  .info-tabs{margin-top:10px}
+  .tabbar{display:flex;gap:2px;padding:0 10px;margin-bottom:8px}
+  .tabbar button{padding:5px 12px;font-size:11.5px;border-radius:2px 2px 0 0;background:#0d1622;border-bottom:2px solid transparent}
+  .tabbar button.active{background:#16233a;border-bottom-color:var(--accent);color:#fff}
+  .info-tabs .pane{display:none;height:170px;overflow-y:scroll;padding:0 12px 12px;font-size:12px;line-height:1.7;font-family:var(--mono)}
+  .info-tabs .pane.active{display:block}
   #kline{min-height:360px}
   .quote-strip{display:flex;flex-wrap:wrap;gap:12px;font-family:var(--mono);font-size:11.5px;
     color:var(--muted);padding:0 0 6px}
@@ -138,6 +143,15 @@
   .info-badge{display:inline-flex;width:15px;height:15px;border-radius:50%;border:1px solid #3b5578;
     color:#9fc4ff;align-items:center;justify-content:center;font-size:10px;cursor:pointer;margin-left:6px}
   .info-badge:hover{background:#1a2839}
+  .learn-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:4px 0 12px}
+  .learn-card{background:#0f1724;border:1px solid #243550;border-radius:4px;padding:10px 12px}
+  .learn-card b{display:block;color:#eef3fb;margin-bottom:4px;font-size:12.5px}
+  .learn-card p{margin:0;font-size:12px;line-height:1.65;color:#b9c6d8;font-family:inherit}
+  #learning-modal{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center;background:#000000b0}
+  #learning-modal .drawer-panel{background:#0a0f17;border:1px solid #2a3b56;border-radius:6px;
+    box-shadow:0 24px 60px #000000cc;padding:14px 16px 18px;width:min(880px,94vw);max-height:86vh;overflow:auto}
+  #learning-modal.open{display:flex}
+  @media(max-width:760px){.learn-grid{grid-template-columns:1fr}}
   #info-modal{position:fixed;inset:0;z-index:90;display:none;align-items:center;justify-content:center;background:#000000b0}
   #info-modal.open{display:flex}
   #info-modal .box{width:min(560px,92vw);background:#0b1220;border:1px solid #2a3b56;border-radius:6px;
@@ -207,7 +221,7 @@
     .col.center{order:1}
     .col.right{order:2}
     .col.left{order:3}
-    .bottom-grid{grid-template-columns:1fr}
+
     body{font-size:13px}
     header{gap:8px}
     #meta{margin-left:0;width:100%}
@@ -278,10 +292,6 @@
         <table id="trades"><tbody></tbody></table>
       </div>
 
-      <div class="card">
-        <p class="panel-title">市场新闻 <span class="muted" style="text-transform:none;letter-spacing:0">模拟世界</span></p>
-        <div id="news" class="list"></div>
-      </div>
     </div>
 
     <div class="col center">
@@ -398,19 +408,17 @@
     </div>
   </div>
 
-  <div class="bottom-grid">
-    <div class="card">
-      <p class="panel-title">典型事实</p>
-      <div id="facts" class="muted" style="font-size:11.5px;line-height:1.7">数据不足</div>
+  <div class="card info-tabs">
+    <div class="tabbar" id="info-tabbar">
+      <button class="active" data-pane="pane-news" onclick="showInfoPane('pane-news')">市场新闻</button>
+      <button data-pane="pane-facts" onclick="showInfoPane('pane-facts')">典型事实</button>
+      <button data-pane="pane-risk" onclick="showInfoPane('pane-risk')">风险面板</button>
+      <button data-pane="pane-limits" onclick="showInfoPane('pane-limits')">模型局限</button>
     </div>
-    <div class="card">
-      <p class="panel-title">风险面板（滚动 20 日）</p>
-      <div id="risk" class="muted" style="font-size:11.5px;line-height:1.7">数据不足</div>
-    </div>
-    <div class="card">
-      <p class="panel-title">模型局限（模拟世界）</p>
-      <div id="limits" class="muted" style="font-size:11.5px;line-height:1.7"></div>
-    </div>
+    <div class="pane active" id="pane-news"><div id="news" class="muted"></div></div>
+    <div class="pane" id="pane-facts"><div id="facts" class="muted"></div></div>
+    <div class="pane" id="pane-risk"><div id="risk" class="muted"></div></div>
+    <div class="pane" id="pane-limits"><div id="limits" class="muted"></div></div>
   </div>
 
 <button id="dock-toggle" onclick="document.getElementById('teaching-dock').classList.toggle('open')">教学工具</button>
@@ -418,11 +426,49 @@
   <span class="dock-label">教学工具<span class="dock-note">真实终端没有这些</span></span>
   <button id="hint-toggle" onclick="toggleHints()">学习提示：开</button>
   <button id="console-toggle" onclick="toggleConsole()">控制台</button>
+  <button onclick="openLearning()">学习中心</button>
   <button onclick="runReview()">复盘</button>
   <button onclick="runSummary()">本局总结</button>
   <button onclick="openReport()">导出报告</button>
 </div>
 <button id="auto-toggle" onclick="toggleAuto()" style="position:fixed;top:10px;right:14px;z-index:40">▶ 开始</button>
+<div id="learning-modal" onclick="if(event.target===this) closeLearning()">
+  <div class="drawer-panel" style="width:min(880px,94vw);height:80vh;overflow:auto">
+    <div class="drawer-head"><h3>学习中心 / LEARNING</h3>
+      <span class="muted" style="font-size:10.5px;margin-right:10px">给不懂股市的人准备的白话手册</span>
+      <button onclick="closeLearning()">关闭</button></div>
+    <div class="tabbar" id="learn-tabs">
+      <button class="active" data-pane="learn-glossary" onclick="showLearnPane('learn-glossary')">名词表</button>
+      <button data-pane="learn-companies" onclick="showLearnPane('learn-companies')">公司档案</button>
+      <button data-pane="learn-chain" onclick="showLearnPane('learn-chain')">联动关系</button>
+    </div>
+    <div class="pane active" id="learn-glossary" style="display:block">
+      <div class="learn-grid">
+        <div class="learn-card"><b>昨收</b><p>昨天收盘价。今天涨跌幅都以它为基准，涨 2% 就是比它高 2%。</p></div>
+        <div class="learn-card"><b>今开</b><p>今天第一笔成交价。开盘集合竞价撮出来的结果，和昨收的差叫跳空。</p></div>
+        <div class="learn-card"><b>最高 / 最低</b><p>今天盘中出现过的极端价格，用来判断当天波动范围。</p></div>
+        <div class="learn-card"><b>均价</b><p>今天所有成交按成交量加权的平均价。价格在均价上方，说明买盘偏强。</p></div>
+        <div class="learn-card"><b>振幅</b><p>最高与最低的差占昨收的比例，衡量当天波动大小。</p></div>
+        <div class="learn-card"><b>涨跌停</b><p>制度允许的最大涨跌幅边界（A 股 ±10%），触及后价格被限制。</p></div>
+        <div class="learn-card"><b>盘口五档</b><p>最接近成交价的五档买卖挂单。价差越窄、挂单越厚，流动性越好。</p></div>
+        <div class="learn-card"><b>T+1</b><p>A 股今天买入的股票，要到下一个交易日才能卖出。</p></div>
+        <div class="learn-card"><b>复权</b><p>拆股分红会让价格出现断层。不复权看原始价；前复权按最新股本折算历史价；后复权保持历史价、放大后续价格。</p></div>
+        <div class="learn-card"><b>K 线</b><p>一根蜡烛代表一段时间的开高低收。红涨绿跌，下影线越长说明下方买盘越强。</p></div>
+        <div class="learn-card"><b>模型价</b><p>债券、黄金、汇率没有订单簿，价格由公式算出，不是撮合出来的。</p></div>
+        <div class="learn-card"><b>市值加权</b><p>指数按公司自由流通市值占比加权，大公司涨跌对指数影响更大。</p></div>
+      </div>
+    </div>
+    <div class="pane" id="learn-companies" style="display:none"></div>
+    <div class="pane" id="learn-chain" style="display:none">
+      <div class="learn-card"><b>加息 → 债券</b><p>政策利率上升，新债收益率更高，旧债价格下跌；债券收益率跟着政策利率走。</p></div>
+      <div class="learn-card"><b>加息 → 黄金</b><p>黄金不生息。利率越高，拿着黄金的机会成本越大，金价通常下跌；降息反之。</p></div>
+      <div class="learn-card"><b>加息 → 股票</b><p>贴现率上升压低估值，成长股跌得更多；同时融资成本上升，企业投资与消费走弱。</p></div>
+      <div class="learn-card"><b>事件 → 行业</b><p>能源冲击先打能源和材料，需求冲击先打消费和科技；行业之间还有弹性传导。</p></div>
+      <div class="learn-card"><b>跨市场</b><p>先收盘市场的涨跌是公开信息，按经济联系与持仓影响后开盘市场，有滞后。</p></div>
+      <div class="learn-card"><b>价格从哪来</b><p>事件改变基本面 → 代理更新信念 → 下单 → 撮合 → 成交价。任何一环断了，价格都不会动。</p></div>
+    </div>
+  </div>
+</div>
 <div id="info-modal" onclick="if(event.target===this) closeInfo()">
   <div class="box"><h3 id="info-title">说明</h3><div id="info-body"></div>
   <button onclick="closeInfo()">知道了</button></div>
@@ -846,6 +892,28 @@ function setupConsoleWindow(){
 }
 document.addEventListener('DOMContentLoaded', setupConsoleWindow);
 
+
+function openLearning(){
+  const modal = document.getElementById('learning-modal');
+  modal.classList.add('open');
+  const box = document.getElementById('learn-companies');
+  if (!box.dataset.filled) {
+    box.innerHTML = Object.entries(PROFILE).map(([code, text]) =>
+      `<div class="learn-card"><b>${nameOf(code)}</b><p>${text}</p></div>`).join('');
+    box.dataset.filled = '1';
+  }
+  box.style.display = 'none';
+}
+function closeLearning(){ document.getElementById('learning-modal').classList.remove('open'); }
+function showLearnPane(id){
+  document.querySelectorAll('#learn-tabs button').forEach(btn =>
+    btn.classList.toggle('active', btn.dataset.pane === id));
+  ['learn-glossary','learn-companies','learn-chain'].forEach(pid => {
+    const el = document.getElementById(pid);
+    if (el) el.style.display = (pid === id) ? 'block' : 'none';
+  });
+}
+
 function toggleConsole(){ document.getElementById('console-drawer').classList.toggle('open'); refreshOverview(); }
 async function consoleMessage(text){ document.getElementById('console-msg').textContent = text; }
 async function consoleApi(url, body){
@@ -902,6 +970,12 @@ document.addEventListener('DOMContentLoaded', () => {
   updateEstimate();
 });
 const SCROLL_IDS = ['trades','book','orders','index-members','news','facts','risk','limits','watch-list','alerts'];
+function showInfoPane(id){
+  document.querySelectorAll('#info-tabbar button').forEach(btn =>
+    btn.classList.toggle('active', btn.dataset.pane === id));
+  document.querySelectorAll('.info-tabs .pane').forEach(pane =>
+    pane.classList.toggle('active', pane.id === id));
+}
 async function refresh(light){
   // 重建表格前记住滚动位置，渲染完再还原，避免滚动条自己跳回顶部
   const scrollState = SCROLL_IDS.map(id => {

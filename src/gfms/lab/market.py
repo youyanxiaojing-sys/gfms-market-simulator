@@ -274,6 +274,7 @@ class MarketWorld:
         self._lagged: list[tuple[int, str, int]] = []
         # 冰山单父单状态：父键 -> 剩余总量、每份露出量、方向、价格、已发份数
         self._icebergs: dict[str, dict] = {}
+        self._rate_shock_seq = 0
         self._frozen_client: dict[int, str] = {}
         self.breaker_active = False
         self.breaker_count = 0
@@ -657,6 +658,29 @@ class MarketWorld:
         problems = self.sfc.check()
         if problems:
             raise GFMSError("SFC 部门账不平衡：" + "；".join(problems))
+
+
+    def apply_rate_shock(self, delta_bps: int) -> dict[str, int]:
+        """政策利率变动后的即时重估：代理按久期敏感度调整基本面，并立即重新报价撮合。"""
+        if delta_bps == 0:
+            return {"price_before": self.book.last_price() or 0, "price_after": self.book.last_price() or 0}
+        before = self.book.last_price()
+        # 加息抬高贴现率，压估值：每 25bp 约压 1.2% 基本面；降息反之。
+        factor = max(-600, min(600, -delta_bps * 48 // 100))
+        for agent in self.agents():
+            agent.fundamental = max(1, agent.fundamental * (10_000 + factor) // 10_000)
+        day = (self._day_state or {}).get("day")
+        if day is not None:
+            ts = max(self.clock.now_ms, self.calendar.open_ms(day))
+            self._rate_shock_seq += 1
+            for key in self.agent_keys():
+                if key in self._exclude_from_auto:
+                    continue
+                self._agent_order(key, 900 + self._rate_shock_seq, day, ts, prefix="rate:")
+            self._check_breaker(day, ts)
+        self.causal_log.append({"day": self._day_index, "source": "policy_rate",
+                                "target": "market", "amount": factor})
+        return {"price_before": before or 0, "price_after": self.book.last_price() or 0}
 
     def _schedule_feedback(self) -> None:
         channels = {channel for _day, channel, _amount in self._lagged}
