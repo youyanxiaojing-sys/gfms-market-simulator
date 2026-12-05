@@ -6,7 +6,7 @@ from gfms.server.app import create_server
 
 
 def start_server():
-    server = create_server(port=0, seed=20_261_202)
+    server = create_server(port=0, seed=20_261_202, crowd_size=50)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
@@ -780,7 +780,7 @@ def test_auth_roles_gate_reveal_and_admin() -> None:
 
     from gfms.server.auth import Role
 
-    server = create_server(port=0, seed=20_261_202, auth=True)
+    server = create_server(port=0, seed=20_261_202, auth=True, crowd_size=50)
     terminal = server.RequestHandlerClass.terminal
     terminal.users.add_user("teacher1", "pass1234", Role.TEACHER)
     terminal.users.add_user("admin1", "pass1234", Role.ADMIN)

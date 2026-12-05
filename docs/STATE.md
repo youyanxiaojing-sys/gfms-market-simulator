@@ -32,7 +32,7 @@
 | K 线与指数 | 已验证（逐笔成交聚合、本地日界、单资产指数） | `src/gfms/core/bars.py`、`tests/test_bars.py` |
 | 六部门 SFC 与银行信贷 | 已验证（家庭/企业/银行/政府/央行/国外六张资产负债表，信贷创造与销毁、部门支付、资金流矩阵，世界每日运行并校验） | `src/gfms/core/sfc.py`、`tests/test_sfc.py`、`/api/sfc` |
 | 多尺度反馈 | 已验证（融资季度、消费月度、成本周度三条滞后通道，写入因果日志） | `src/gfms/lab/market.py`、`tests/test_lags.py` |
-| 散户群体代理 | 部分实现（每市场 2000 人，泊松到达；账户池扩到 200 个，仍非每人独立账户） | `src/gfms/lab/market.py`、`tests/test_crowd.py` |
+| 散户群体代理 | 已验证（每市场 2000 人，泊松到达；独立账户按激活惰性创建，上限 200 个，超出复用） | `src/gfms/lab/market.py`、`tests/test_crowd.py` |
 | 上市公司与行业 | 已验证（四市场 30 家公司、8 个行业，终端与无头世界同构） | `src/gfms/content/universe.py`、`tests/test_universe.py` |
 | 黄金模型价格 | 已验证（实际利率、预期差、避险三通道；A12 两条相反路径） | `src/gfms/core/gold.py`、`tests/test_gold.py` |
 | 资产配置者（股 / 债 / 金 / 现金再平衡） | 部分实现（按风险在四类资产间调仓；黄金为模型价格） | `src/gfms/lab/market.py`、`src/gfms/core/gold.py`、`tests/test_alloc.py`、`tests/test_gold.py` |
@@ -40,6 +40,8 @@
 | 风险面板（波动与相关性） | 已验证（滚动波动率、两两相关性，终端展示） | `src/gfms/core/riskstats.py`、`tests/test_riskstats.py` |
 | 市场宽度 | 已验证（涨跌家数、中位数涨跌幅、宽度值） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 综合指数与成分 | 已验证（四市场等权归一合成；成分权重按市值、基点合计一万） | `src/gfms/lab/multi.py`、`tests/test_multi.py` |
+| 代理主动换汇 | 已验证（配置者每日比较两地利差，把部分现金换到高息货币，双边账本平衡） | `src/gfms/lab/multi.py`、`tests/test_agent_fx.py` |
+| 持仓型跨市场传导 | 已验证（跨境换汇累计规模放大传导系数，最多三成；不再只看固定经济联系） | `src/gfms/lab/multi.py`、`tests/test_agent_fx.py` |
 | 多市场容器与跨市场传导 | 部分实现（按收盘时刻排序、信息按系数传导、A13 端到端已验证、跨币种换汇；资金流未做） | `src/gfms/lab/multi.py`、`tests/test_multi.py` |
 | 关系图与延迟传播 | 部分实现（边符号/弹性/滞后/饱和；节点仍只有事件与市场两级） | `src/gfms/core/graph.py`、`tests/test_graph.py` |
 | 财报与预期差 | 部分实现（市场级季度财报、分析师偏差、意外漂移；个股财报未做） | `src/gfms/core/earnings.py`、`tests/test_earnings.py` |

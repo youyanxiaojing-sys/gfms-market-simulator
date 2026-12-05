@@ -31,6 +31,8 @@ class MultiMarket:
         self._day_index = 0
         self._finalized: set[str] = set()
         self._today_drift: dict[str, int] | None = None
+        # 跨市场持仓：换汇流向某市场的累计金额，用来放大或缩小传导强度
+        self.carry_flow: dict[str, int] = {}
 
     def add(self, key: str, market: MarketWorld, linkages: dict[str, int] | None = None) -> None:
         self.markets[key] = MarketLink(market, dict(linkages or {}))
@@ -100,6 +102,45 @@ class MultiMarket:
         if self._today_drift is None:
             self._today_drift = {key: self._pending.pop(key, 0) for key in self.keys()}
 
+
+    def rebalance_fx(self, agent_key: str | None = None, fraction_bps: int = 100) -> dict[str, int]:
+        """代理主动换汇：把一部分现金从低息货币换到高息货币，利率平价之外的真实资金流。"""
+        moved: dict[str, int] = {}
+        if len(self.markets) < 2:
+            return moved
+        keys = [key for key in self.keys() if self.markets[key].market.calendar is not None]
+        if len(keys) < 2:
+            return moved
+        source_key, target_key = keys[0], keys[1]
+        source = self.markets[source_key].market
+        target = self.markets[target_key].market
+        source_rate = source.macro.state.policy_rate_bps
+        target_rate = target.macro.state.policy_rate_bps
+        if target_rate == source_rate:
+            return moved
+        if target_rate < source_rate:
+            source_key, target_key = target_key, source_key
+            source, target = target, source
+        if agent_key is None or agent_key not in [item.key for item in source.agents()]:
+            candidates = [item.key for item in source.agents() if item.kind == "alloc"]
+            if not candidates:
+                return moved
+            agent_key = candidates[0]
+        agent = source.agent(agent_key)
+        cash = source.ledger.balance(agent.cash_available)
+        amount = cash * max(0, fraction_bps) // 10_000
+        if amount <= 0:
+            return moved
+        try:
+            received = self.convert(source_key, target_key, agent_key, agent_key,
+                                    amount, 50, source.clock.now_ms,
+                                    f"carry:{source_key}:{target_key}:{source._day_index}:{agent_key}")
+        except (ValueError, KeyError):
+            return moved
+        moved[target_key] = received
+        self.carry_flow[target_key] = self.carry_flow.get(target_key, 0) + received
+        return moved
+
     def run_day(self, day: date) -> dict[str, str]:
         digests: dict[str, str] = {}
         self.closed_today = []
@@ -114,6 +155,7 @@ class MultiMarket:
             if not self._today_drift:
                 self._today_drift = None
         self._advance_fx()
+        self.rebalance_fx()
         return digests
 
     def _advance_fx(self) -> None:
@@ -207,4 +249,8 @@ class MultiMarket:
                 continue
             coefficient = self.markets[other_key].linkages.get(key, 0)
             if coefficient:
-                self._pending[other_key] = self._pending.get(other_key, 0) + change_bps * coefficient // 10_000
+                # 持仓结构放大传导：流入该市场的跨境资金越多，对先行市场的敏感度越高
+                flow = self.carry_flow.get(key, 0)
+                bonus = min(3_000, flow // 1_000_000)
+                effective = coefficient * (10_000 + bonus) // 10_000
+                self._pending[other_key] = self._pending.get(other_key, 0) + change_bps * effective // 10_000

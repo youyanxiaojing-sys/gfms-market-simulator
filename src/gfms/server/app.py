@@ -54,7 +54,8 @@ STOCK_OPTIONS = "".join(
 
 
 class Terminal:
-    def __init__(self, seed: int = 20_261_202, days: int = 120, store: Store | None = None) -> None:
+    def __init__(self, seed: int = 20_261_202, days: int = 120, store: Store | None = None,
+                 crowd_size: int = 2_000) -> None:
         self.markets: dict[str, StockMarket] = {}
         for offset, (market_key, stocks) in enumerate(MARKETS.items()):
             meta = MARKET_META[market_key]
@@ -74,7 +75,7 @@ class Terminal:
                 opening_auction=True,
                 industries=industries_for(market_key),
                 float_ratios=float_ratios_for(market_key),
-                crowd_size=2_000,
+                crowd_size=crowd_size,
                 crowd_activation_bps=60,
             )
         self.cn = self.markets["CN"]
@@ -1593,10 +1594,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def create_server(port: int = DEFAULT_PORT, seed: int = 20_261_202, db: str | None = None,
-                  auth: bool = False) -> HTTPServer:
+                  auth: bool = False, crowd_size: int = 2_000) -> HTTPServer:
     page = (Path(__file__).with_name("static") / "index.html").read_bytes()
     store = Store(db) if db else None
-    terminal = Terminal(seed=seed, store=store)
+    terminal = Terminal(seed=seed, store=store, crowd_size=crowd_size)
     terminal.auth_enabled = bool(auth)
     handler = type("BoundHandler", (Handler,), {"terminal": terminal, "page": page})
     return HTTPServer(("127.0.0.1", port), handler)

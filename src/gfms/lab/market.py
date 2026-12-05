@@ -243,9 +243,10 @@ class MarketWorld:
         self._frozen_by_client: dict[str, int] = {}
         self._agents: dict[str, MarketAgent] = {}
         self.crowd_size = int(crowd_size)
+        self.crowd_account_cap = 200  # 独立账户上限，超过后复用，兼顾真实感与性能
         self.crowd_activation_bps = int(crowd_activation_bps)
         self._crowd_keys: tuple[str, ...] = tuple(
-            f"crowd:{index:03d}" for index in range(min(200, self.crowd_size))
+            f"crowd:{index:03d}" for index in range(min(40, self.crowd_size))
         )
         self._exclude_from_auto = frozenset(exclude_from_auto)
         self._day_index = 0
@@ -676,36 +677,41 @@ class MarketWorld:
 
 
     def _create_crowd_agents(self) -> None:
-        """群体代理：只在被激活时计算，账户与信念先准备好。"""
+        """预建一小批散户账户；其余个体在被激活时惰性开户，避免一次建几千个账户。"""
         if not self.crowd_size or not self._crowd_keys:
             return
+        self._exclude_from_auto = frozenset(set(self._exclude_from_auto) | set(self._crowd_keys))
+        for key in self._crowd_keys:
+            self._ensure_crowd_agent(key)
+
+    def _ensure_crowd_agent(self, key: str) -> "MarketAgent":
+        existing = self._agents.get(key)
+        if existing is not None:
+            return existing
         lot = self.ruleset.lot_size
         shares_each = max(lot, self.total_shares // (self.crowd_size * 4) // lot * lot)
         cash_each = max(10_000, self.total_shares * 10_000 // max(1, self.crowd_size) // 4)
-        self._exclude_from_auto = frozenset(set(self._exclude_from_auto) | set(self._crowd_keys))
-        for key in self._crowd_keys:
-            agent = MarketAgent(
-                key=key,
-                kind="retail",
-                cash_available=self.ledger.create_account(key, AccountType.ASSET, self.ruleset.currency, "散户现金"),
-                cash_frozen=self.ledger.create_account(key, AccountType.ASSET, self.ruleset.currency, "散户冻结"),
-                sec_available=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户持股"),
-                sec_frozen=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户冻结股"),
-                sec_pending=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户待交收"),
-                fundamental=FUNDAMENTAL_INITIAL,
-                initial_shares=shares_each,
-                bond=self.ledger.create_account(key, AccountType.ASSET, self._bond_unit, "散户债券"),
-                gold=self.ledger.create_account(key, AccountType.ASSET, self._gold_unit, "散户黄金"),
-            )
-            self._agents[key] = agent
-            self._post("genesis:crowd:cash",
-                       [(self._central, -cash_each), (agent.cash_available, cash_each)],
-                       sim_ms=0, cause="创世：散户初始资金",
-                       idempotency_key=f"genesis:crowd:cash:{key}")
-            self._post("genesis:crowd:sec",
-                       [(self._issuer, -shares_each), (agent.sec_available, shares_each)],
-                       sim_ms=0, cause="创世：散户初始持股",
-                       idempotency_key=f"genesis:crowd:sec:{key}")
+        agent = MarketAgent(
+            key=key, kind="retail",
+            cash_available=self.ledger.create_account(key, AccountType.ASSET, self.ruleset.currency, "散户现金"),
+            cash_frozen=self.ledger.create_account(key, AccountType.ASSET, self.ruleset.currency, "散户冻结"),
+            sec_available=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户持股"),
+            sec_frozen=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户冻结股"),
+            sec_pending=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户待交收"),
+            fundamental=FUNDAMENTAL_INITIAL, initial_shares=shares_each,
+            bond=self.ledger.create_account(key, AccountType.ASSET, self._bond_unit, "散户债券"),
+            gold=self.ledger.create_account(key, AccountType.ASSET, self._gold_unit, "散户黄金"),
+        )
+        self._agents[key] = agent
+        self._post("genesis:crowd:cash",
+                   [(self._central, -cash_each), (agent.cash_available, cash_each)],
+                   sim_ms=0, cause="创世：散户初始资金",
+                   idempotency_key=f"genesis:crowd:cash:{key}")
+        self._post("genesis:crowd:sec",
+                   [(self._issuer, -shares_each), (agent.sec_available, shares_each)],
+                   sim_ms=0, cause="创世：散户初始持股",
+                   idempotency_key=f"genesis:crowd:sec:{key}")
+        return agent
 
     def _schedule_crowd(self, day: date, windows: list[tuple[int, int]]) -> None:
         """按泊松到达抽取当天被激活的散户，未激活的个体完全不计算。"""
@@ -718,7 +724,16 @@ class MarketWorld:
         activated = int(gen.poisson(max(0.0, float(mean))))
         activated = min(activated, self.crowd_size)
         for index in range(activated):
-            key = self._crowd_keys[int(gen.integers(0, len(self._crowd_keys)))]
+            individual = int(gen.integers(0, min(self.crowd_account_cap, self.crowd_size)))
+            key = f"crowd:{individual:03d}"
+            if key not in self._agents:
+                if len(self._crowd_keys) >= self.crowd_account_cap:
+                    # 账户数封顶，超出后复用已有账户
+                    key = self._crowd_keys[int(gen.integers(0, len(self._crowd_keys)))]
+                else:
+                    self._ensure_crowd_agent(key)
+                    self._crowd_keys = tuple(self._crowd_keys) + (key,)
+                    self._exclude_from_auto = frozenset(set(self._exclude_from_auto) | {key})
             start, end = windows[int(gen.integers(0, len(windows)))]
             when = start + int(gen.integers(0, max(1, end - start)))
             # 散户整体偏反向：昨天跌了更容易买，避免群体变成动量放大器

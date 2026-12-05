@@ -31,3 +31,12 @@ def test_zero_crowd_means_no_crowd_accounts() -> None:
     world = make(13, size=0)
     assert world._crowd_keys == ()
     assert not any(key.startswith("crowd:") for key in world.agent_keys())
+
+
+def test_crowd_accounts_are_created_per_individual_lazily() -> None:
+    world = make(31, size=800)
+    world.run_days(120)
+    crowd_accounts = [key for key in world.agent_keys() if key.startswith("crowd:")]
+    assert len(crowd_accounts) > 40, "被激活的个体应有自己的账户"
+    assert len(crowd_accounts) <= 200
+    assert world.currency_total() == 0
