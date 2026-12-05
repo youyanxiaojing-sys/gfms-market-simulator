@@ -78,6 +78,7 @@
 | 性能基准 | 已验证（修复摘要平方级开销后，单种子五个模拟年约六秒） | `docs/REPORT-phase2-progress.md` |
 | 反事实归因（近似） | 部分实现（同种子重跑、禁用事件对比；快照分叉未做） | `src/gfms/lab/counterfactual.py`、`tests/test_counterfactual.py` |
 | 解释引擎（因果链） | 部分实现（成交级因果链：撮合、结算、事件、传导记录带日期与基点、宏观、披露；反事实归因未做） | `src/gfms/core/explain.py`、`tests/test_explain.py` |
+| 政策操作与受限注入 | 已验证（加息/降息只改政策利率，债券收益率即时重定价、其余逐日传导；事件幅度按原型区间与轻重档推导，手填越界自动钳制） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 管理员命令行与控制台 | 部分实现（/admin 页面：暂停/继续/推进、事件注入带审计、四个混沌旋钮、四个混沌预设（平静/标准/动荡/极端压力）、区域冲击注入、批量实验、市场状态与不变量） | `src/gfms/server/app.py`、`scripts/admin.py`、`tests/test_server.py` |
 | 持续集成 | 已实现未验证（配置已写，未在 GitHub 上跑过） | `.github/workflows/ci.yml` |
 | 审计日志 | 已验证（管理员操作全部入输入日志，审计条目带哈希链） | `src/gfms/server/app.py`、`tests/test_server.py` |

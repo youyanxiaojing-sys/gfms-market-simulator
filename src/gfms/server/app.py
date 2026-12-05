@@ -929,15 +929,62 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             "returns": [round(value, 6) for value in returns],
         }
 
+
+    def admin_policy(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """政策利率操作：只改政策利率，其余影响经债券、信贷、汇率、黄金逐日传导。"""
+        key = self.key(str(payload.get("market", "CN")), str(payload.get("stock", "AAA")))
+        if key is None:
+            return {"ok": False, "message": "没有这个市场或股票"}
+        world = self.multi.markets[key].market
+        state = world.macro.state
+        action = str(payload.get("action", "raise"))
+        bps = int(payload.get("bps", 25))
+        before_rate = state.policy_rate_bps
+        before_bond = world.bond.yield_bps
+        if action == "raise":
+            state.policy_rate_bps = max(0, min(1_500, state.policy_rate_bps + abs(bps)))
+        elif action == "cut":
+            state.policy_rate_bps = max(0, min(1_500, state.policy_rate_bps - abs(bps)))
+        elif action == "set":
+            state.policy_rate_bps = max(0, min(1_500, bps))
+        else:
+            return {"ok": False, "message": "未知政策动作"}
+        # 债券收益率立即随政策利率重定价；信贷、汇率、黄金在下一个交易日按模型传导。
+        world.bond.yield_bps = max(10, min(2_000, 50 + state.policy_rate_bps + world.risk // 10))
+        self._audit({"kind": "policy", "market": key, "action": action,
+                     "before": before_rate, "after": state.policy_rate_bps, "day": self.cursor})
+        chain = (f"政策利率 {before_rate / 100:.2f}% → {state.policy_rate_bps / 100:.2f}%，"
+                 f"债券收益率 {before_bond / 100:.2f}% → {world.bond.yield_bps / 100:.2f}%；"
+                 "信贷、汇率、黄金与基本面将在下一交易日按模型传导。")
+        return {"ok": True, "message": chain,
+                "before": {"policy_rate_bps": before_rate, "bond_yield_bps": before_bond},
+                "after": {"policy_rate_bps": state.policy_rate_bps, "bond_yield_bps": world.bond.yield_bps}}
+
     def admin_inject(self, payload: dict[str, Any]) -> dict[str, Any]:
         key = self.key(str(payload.get("market", "CN")), str(payload.get("stock", "AAA")))
         if key is None:
             return {"ok": False, "message": "没有这个市场或股票"}
         world = self.multi.markets[key].market
-        effect = int(payload.get("effect_bps", -100))
-        days = max(1, int(payload.get("days", 2)))
         prototype_key = str(payload.get("prototype", "supply_shock"))
         prototype = world.events.prototypes.get(prototype_key)
+        # 幅度按原型区间分档推导；手填数值会被钳制在原型范围内，避免凭空造冲击。
+        low, high = (prototype.effect_bps if prototype else (-200, -50))
+        severity = str(payload.get("severity", "medium"))
+        fraction = {"light": 0.25, "medium": 0.55, "heavy": 0.85, "extreme": 1.0}.get(severity, 0.55)
+        if high <= 0:      # 负向区间：越重越接近低端
+            derived = int(high + (low - high) * fraction)
+        elif low >= 0:     # 正向区间：越重越接近高端
+            derived = int(low + (high - low) * fraction)
+        else:              # 跨零：按绝对值大的那一端判方向
+            derived = int(low + (high - low) * fraction)
+        if "effect_bps" in payload:
+            requested = int(payload["effect_bps"])
+            effect = max(low, min(high, requested))
+            clamped = effect != requested
+        else:
+            effect = derived
+            clamped = False
+        days = max(1, int(payload.get("days", prototype.duration_days[1] if prototype else 2)))
         facts = {"halted": bool(world.halted), "delisted": world.delisted}
         if prototype is not None:
             reasons = world.events.validate(prototype, facts)
@@ -966,7 +1013,11 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             "day": self.cursor,
             "intervention": True,
         })
-        return {"ok": True, "message": f"已注入事件，冲击 {effect} 个基点，持续 {days} 天"}
+        message = f"已注入「{prototype_key}」，幅度 {effect} 个基点（原型区间 {low}~{high}），持续 {days} 天"
+        if clamped:
+            message += "；手填数值超出原型区间，已按区间钳制"
+        return {"ok": True, "message": message, "effect_bps": effect,
+                "range": [low, high], "severity": severity}
 
     # ---------- 交易 ----------
 
@@ -1213,11 +1264,31 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:4px;bord
 跳转 <input id="jdays" type="number" value="5" style="width:60px"> 天
 <button onclick="jumpDays()">向前跳转</button>
 <span id="clock"></span></div>
-<div class="card">事件注入：
+<div class="card">政策操作（只改政策利率，其余按模型传导）：
+<select id="pmk">__STOCK_OPTIONS__</select>
+<button onclick="policy('raise',25)">加息 25bp</button>
+<button onclick="policy('raise',50)">加息 50bp</button>
+<button onclick="policy('cut',25)">降息 25bp</button>
+<button onclick="policy('cut',50)">降息 50bp</button>
+<span id="pmsg"></span></div>
+<div class="card">事件注入（幅度按原型区间分档，不能凭空填）：
 <select id="mk">__STOCK_OPTIONS__</select>
-<input id="eff" type="number" value="-200" style="width:90px">
-<input id="days" type="number" value="2" style="width:60px">
-<button onclick="inject()">注入供给冲击</button><span id="msg"></span></div>
+<select id="proto">
+<option value="supply_shock">供给冲击</option>
+<option value="demand_slump">需求走弱</option>
+<option value="policy_tightening">政策收紧</option>
+<option value="energy_spike">能源价格</option>
+<option value="port_closure">港口停运</option>
+<option value="sector_boom">行业景气</option>
+<option value="factory_fire">厂区事故</option>
+<option value="credit_downgrade">信用下调</option>
+</select>
+<select id="sev">
+<option value="light">轻</option><option value="medium" selected>中</option>
+<option value="heavy">重</option><option value="extreme">极端</option>
+</select>
+<input id="days" type="number" value="3" style="width:60px" title="持续天数">
+<button onclick="inject()">注入事件</button><span id="msg"></span></div>
 <div class="card">传闻实验：
 <input id="rumor-eff" type="number" value="-150" style="width:80px">
 <button onclick="rumor('spread')">放出传闻</button>
@@ -1266,7 +1337,7 @@ async function refresh(){
   `<h3>市场状态</h3><table><tr><th>市场</th><th>最新价</th><th>成交</th><th>本币总额</th><th>证券总额</th><th>活跃事件</th><th>摘要</th></tr>${rows}</table>`;
  document.getElementById('audit').innerHTML = s.audit.map(a => `<div>${JSON.stringify(a)}</div>`).join('') || '没有记录';
 }
-async function post(url, body){ const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); const d = await r.json(); document.getElementById('msg').textContent = d.message||''; refresh(); }
+async function post(url, body){ const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); const d = await r.json(); document.getElementById('msg').textContent = d.message||''; refresh(); return d; }
 
 async function get(path){const r=await fetch(path);return r.json();}
 async function loadEconomy(){
@@ -1344,8 +1415,23 @@ async function batch(){
  document.getElementById('bmsg').textContent = d.ok ? `均值 ${(d.mean*100).toFixed(2)}%，区间 ${(d.min*100).toFixed(2)}% ~ ${(d.max*100).toFixed(2)}%` : d.message;
  refresh();
 }
-function inject(){ const [market, stock] = document.getElementById('mk').value.split(':');
- post('/api/admin/inject', {market, stock, prototype:'supply_shock', effect_bps:Number(document.getElementById('eff').value), days:Number(document.getElementById('days').value)}); }
+async function inject(){
+ const [market, stock] = document.getElementById('mk').value.split(':');
+ const d = await post('/api/admin/inject', {
+   market, stock,
+   prototype: document.getElementById('proto').value,
+   severity: document.getElementById('sev').value,
+   days: Number(document.getElementById('days').value)
+ });
+ document.getElementById('msg').textContent = d.message || '';
+ refresh();
+}
+async function policy(action, bps){
+ const [market, stock] = document.getElementById('pmk').value.split(':');
+ const d = await post('/api/admin/policy', {market, stock, action, bps});
+ document.getElementById('pmsg').textContent = d.message || '';
+ refresh();
+}
 refresh();
 </script></body></html>"""
 
@@ -1572,6 +1658,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/classroom/run": self.terminal.classroom_run,
             "/api/classroom/export": self.terminal.classroom_export,
             "/api/admin/inject": self.terminal.admin_inject,
+            "/api/admin/policy": self.terminal.admin_policy,
             "/api/admin/batch": self.terminal.admin_batch,
             "/api/admin/region": self.terminal.admin_region,
             "/api/admin/rumor": self.terminal.admin_rumor,

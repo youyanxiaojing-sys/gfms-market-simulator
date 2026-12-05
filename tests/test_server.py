@@ -854,3 +854,42 @@ def test_classroom_export_returns_csv() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_policy_action_moves_rate_and_bond_with_audit() -> None:
+    server, base = start_server()
+    try:
+        before = get_json(base + "/api/state")
+        result = post_json(base + "/api/admin/policy",
+                           {"market": "CN", "stock": "AAA", "action": "raise", "bps": 50})
+        assert result["ok"] is True
+        assert result["after"]["policy_rate_bps"] == result["before"]["policy_rate_bps"] + 50
+        assert result["after"]["bond_yield_bps"] >= result["before"]["bond_yield_bps"]
+        status = get_json(base + "/api/admin/status")
+        assert any(item["kind"] == "policy" for item in status["audit"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_event_injection_is_bounded_by_prototype_range() -> None:
+    server, base = start_server()
+    try:
+        light = post_json(base + "/api/admin/inject",
+                          {"market": "CN", "stock": "AAA", "prototype": "supply_shock",
+                           "severity": "light"})
+        heavy = post_json(base + "/api/admin/inject",
+                          {"market": "CN", "stock": "AAA", "prototype": "supply_shock",
+                           "severity": "heavy"})
+        assert light["ok"] and heavy["ok"]
+        assert abs(heavy["effect_bps"]) >= abs(light["effect_bps"])
+        assert light["range"][0] <= light["effect_bps"] <= light["range"][1]
+        clamped = post_json(base + "/api/admin/inject",
+                            {"market": "CN", "stock": "AAA", "prototype": "supply_shock",
+                             "effect_bps": -99999})
+        assert clamped["ok"] is True
+        assert clamped["effect_bps"] >= clamped["range"][0]
+        assert "钳制" in clamped["message"]
+    finally:
+        server.shutdown()
+        server.server_close()
