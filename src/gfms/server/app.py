@@ -159,6 +159,15 @@ class Terminal:
         day = self.days[min(self.cursor, len(self.days) - 1)]
         open_ms = world.calendar.open_ms(day) if world.calendar.is_trading_day(day) else 0
         today = [t for t in world.trades if t.ts >= open_ms] if open_ms else []
+        sim_ms = world.clock.now_ms
+        if not sim_ms and world.calendar.is_trading_day(day):
+            sim_ms = world.calendar.open_ms(day)
+        sim_time = (world.calendar.local_datetime(sim_ms).strftime("%Y-%m-%d %H:%M:%S")
+                    if sim_ms else "")
+        phase_labels = {"pre_open": "盘前", "open_auction": "开盘竞价", "continuous": "连续竞价",
+                        "lunch": "午休", "close_auction": "收盘竞价", "post_close": "盘后",
+                        "closed": "已收盘", "holiday": "休市"}
+        sim_phase = phase_labels.get(world.calendar.phase(sim_ms), "") if sim_ms else ""
         quote = {
             "prev_close": (world.closes[-2] if len(world.closes) >= 2
                            else (world._day_state or {}).get("previous_close")),
@@ -184,6 +193,9 @@ class Terminal:
             "finished": self.cursor >= len(self.days),
             "last_price": world.book.last_price(),
             "quote": quote,
+            "sim_time": sim_time,
+            "sim_ms": sim_ms,
+            "sim_phase": sim_phase,
             "bond": {
                 "held": world.ledger.balance(agent.bond),
                 "price": world.bond.price(),

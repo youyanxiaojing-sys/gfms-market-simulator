@@ -32,7 +32,9 @@
   header > button{flex:0 0 auto}
   #stock-tabs{display:flex;gap:2px;overflow-x:auto;min-width:120px;flex:1 1 220px;white-space:nowrap;scrollbar-width:thin}
   #stock-tabs button{flex:0 0 auto}
-  #meta{flex:0 1 280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sim-clock{flex:0 0 auto;font-family:var(--mono);font-size:12px;color:#9fc4ff;
+    border:1px solid #2a3b56;border-radius:3px;padding:4px 8px;background:#0b1420;white-space:nowrap}
+  #meta{flex:0 1 240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   h1{font-size:15px;letter-spacing:.14em;margin:0;font-weight:600;color:#eef3fb}
   h1 b{color:var(--accent)}
   .badge{font-size:10px;letter-spacing:.08em;border:1px solid #f0b42955;color:var(--accent);
@@ -134,9 +136,13 @@
 
   [data-tip]{position:relative}
   body.no-hints [data-tip]::after{display:none !important}
+  body.no-hints #tip-layer{display:none !important}
   body.no-hints .info-badge{display:none !important}
   body.no-hints .tip{display:none}
-  [data-tip]:hover::after{content:attr(data-tip);position:absolute;left:50%;top:calc(100% + 6px);
+  #tip-layer{position:fixed;z-index:99;max-width:320px;background:#0f1a2a;border:1px solid #33507a;
+    color:#e6eefc;font-size:11.5px;line-height:1.55;padding:8px 10px;border-radius:4px;
+    box-shadow:0 8px 24px #000000aa;pointer-events:none;display:none}
+  body.legacy-tip [data-tip]:hover::after{content:attr(data-tip);position:absolute;left:50%;top:calc(100% + 6px);
     transform:translateX(-50%);width:270px;background:#0f1a2a;border:1px solid #33507a;color:#e6eefc;
     font-size:11.5px;line-height:1.55;padding:8px 10px;border-radius:4px;z-index:80;
     text-transform:none;letter-spacing:0;white-space:normal;pointer-events:none;box-shadow:0 8px 24px #000000aa}
@@ -246,6 +252,7 @@
            oninput="doSearch(this.value)" onchange="pickSearch(this.value)">
     <datalist id="search-list"></datalist>
     <button onclick="showCalendar()">经济日历</button>
+    <span id="sim-clock" class="sim-clock">模拟时间 —</span>
     <span class="muted" id="meta"></span>
   </header>
 
@@ -469,6 +476,7 @@
     </div>
   </div>
 </div>
+<div id="tip-layer" role="tooltip"></div>
 <div id="info-modal" onclick="if(event.target===this) closeInfo()">
   <div class="box"><h3 id="info-title">说明</h3><div id="info-body"></div>
   <button onclick="closeInfo()">知道了</button></div>
@@ -1023,7 +1031,8 @@ async function refresh(light){
   $('shares').dataset.raw = String(s.account.shares || 0);
   $('shares').innerHTML = `${s.account.shares.toLocaleString()} <span style="font-size:12px;color:${pnl >= 0 ? 'var(--up)' : 'var(--down)'}">${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}</span>`;
   $('pending').textContent = s.account.pending.toLocaleString();
-  $('meta').textContent = `${s.market} ${nameOf(s.stock)} · ${s.date} · 第 ${s.day + 1} 个交易日`;
+  window.SIM_CLOCK = { base: s.sim_ms || 0, at: performance.now(), phase: s.sim_phase || '' };
+  $('meta').textContent = `${s.market} ${nameOf(s.stock)} · 第 ${s.day + 1} 个交易日`;
   $('dayinfo').textContent = s.finished ? ' 已到最后一个交易日' : '';
   $('totals').textContent = `本币 ${s.totals.currency} / 证券 ${s.totals.securities}`;
   $('fees').textContent = fmt(s.totals.fees);
@@ -1298,6 +1307,53 @@ function convert(direction){ post('/api/convert', {direction, amount: Number($('
 })();
 
 refresh();
+
+function setupGlobalTooltip(){
+  const layer = document.getElementById('tip-layer');
+  if (!layer) return;
+  function show(target){
+    const text = target.getAttribute('data-tip');
+    if (!text || document.body.classList.contains('no-hints')) return;
+    layer.textContent = text;
+    layer.style.display = 'block';
+    const rect = target.getBoundingClientRect();
+    const width = layer.offsetWidth, height = layer.offsetHeight;
+    let left = rect.left + rect.width / 2 - width / 2;
+    left = Math.max(8, Math.min(window.innerWidth - width - 8, left));
+    let top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 8);
+    layer.style.left = left + 'px';
+    layer.style.top = top + 'px';
+  }
+  function hide(){ layer.style.display = 'none'; }
+  document.addEventListener('mouseover', event => {
+    const target = event.target.closest && event.target.closest('[data-tip]');
+    if (target) show(target);
+  });
+  document.addEventListener('mouseout', event => {
+    const target = event.target.closest && event.target.closest('[data-tip]');
+    if (!target) return;
+    const next = event.relatedTarget;
+    if (next && next.closest && next.closest('[data-tip]')) return;
+    hide();
+  });
+}
+document.addEventListener('DOMContentLoaded', setupGlobalTooltip);
+
+const beijingFormat = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+setInterval(() => {
+  const clock = document.getElementById('sim-clock');
+  const state = window.SIM_CLOCK;
+  if (!clock || !state || !state.base) return;
+  const speed = Number((document.getElementById('cm-speed') || {}).value || 15);
+  const elapsed = Math.min(1000, performance.now() - state.at);
+  const moment = state.base + elapsed / 1000 * speed * 60 * 1000;
+  const text = beijingFormat.format(new Date(moment)).replace(/\//g, '-');
+  clock.textContent = '模拟 ' + text + ' ' + state.phase + '（北京时间）';
+}, 250);
+
 </script>
 </body>
 </html>

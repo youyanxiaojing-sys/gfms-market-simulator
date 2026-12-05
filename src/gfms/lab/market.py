@@ -616,6 +616,7 @@ class MarketWorld:
                 Phase.ORDER, f"cau#{day.isoformat()}", "close_auction",
                 {"day": day.isoformat()},
             )
+        self.evolve_wealth()
         self._sfc_step()
         self._schedule_crowd(day, windows)
         self._schedule_feedback()
@@ -681,6 +682,53 @@ class MarketWorld:
         self.causal_log.append({"day": self._day_index, "source": "policy_rate",
                                 "target": "market", "amount": factor})
         return {"price_before": before or 0, "price_after": self.book.last_price() or 0}
+
+
+    def herding_bps(self) -> int:
+        """羊群信号：最近五日的涨跌方向占比，正数偏多、负数偏空。"""
+        recent = self.closes[-5:]
+        if len(recent) < 2:
+            return 0
+        ups = sum(1 for i in range(1, len(recent)) if recent[i] > recent[i - 1])
+        downs = sum(1 for i in range(1, len(recent)) if recent[i] < recent[i - 1])
+        return (ups - downs) * 100 // max(1, len(recent) - 1)
+
+    def evolve_wealth(self, fraction_bps: int = 50) -> int:
+        """业绩—资金流反馈：赚钱的代理吸走亏损代理的一小部分现金，形成财富演化。"""
+        if self._day_index % 30 != 0 or self._day_index == 0:
+            return 0
+        price = self.book.last_price() or FUNDAMENTAL_INITIAL
+        ranked = []
+        for agent in self.agents():
+            if agent.key in self._exclude_from_auto:
+                continue
+            shares = (self.ledger.balance(agent.sec_available)
+                      + self.ledger.balance(agent.sec_pending)
+                      + self.ledger.balance(agent.sec_frozen))
+            cash = self.ledger.balance(agent.cash_available)
+            ranked.append((cash + shares * price, agent, cash))
+        if len(ranked) < 4:
+            return 0
+        ranked.sort(key=lambda item: item[0])
+        losers = ranked[:len(ranked)//2]
+        winners = ranked[len(ranked)//2:]
+        moved = 0
+        for (_loser_equity, loser, loser_cash), (_winner_equity, winner, _winner_cash) in zip(losers, winners):
+            amount = loser_cash * fraction_bps // 10_000
+            if amount <= 0 or self.ledger.balance(loser.cash_available) < amount:
+                continue
+            self._post(
+                "wealth_flow",
+                [(loser.cash_available, -amount), (winner.cash_available, amount)],
+                sim_ms=max(1, self.clock.now_ms),
+                cause=f"业绩资金流：{loser.key} → {winner.key}",
+                idempotency_key=f"wealth:{self.stock}:{self._day_index}:{loser.key}:{winner.key}",
+            )
+            moved += amount
+        if moved:
+            self.causal_log.append({"day": self._day_index, "source": "wealth_flow",
+                                    "target": "market", "amount": moved})
+        return moved
 
     def _schedule_feedback(self) -> None:
         channels = {channel for _day, channel, _amount in self._lagged}
@@ -772,7 +820,7 @@ class MarketWorld:
             when = start + int(gen.integers(0, max(1, end - start)))
             # 散户整体偏反向：昨天跌了更容易买；新闻情绪会额外推动买或卖
             tilt = max(-15, min(15, -self._last_return_bps // 30))
-            tone = self.news_tone()
+            tone = self.news_tone() + max(-10, min(10, self.herding_bps() // 20))
             side = "buy" if int(gen.integers(0, 100)) < 50 + tilt + tone else "sell"
             qty = self.ruleset.lot_size * int(gen.integers(1, 4))
 
