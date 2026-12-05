@@ -1208,7 +1208,7 @@ class MarketWorld:
         spread_bps = int(gen.integers(3, 61))
         offset = max(self.ruleset.tick_size, anchor * spread_bps // 10_000)
         raw = anchor - offset if side is Side.BUY else anchor + offset
-        if int(gen.integers(0, 100)) < 35:
+        if int(gen.integers(0, 100)) < 55:
             # 一部分订单直接吃盘口，避免整日没有成交、价格序列被零收益卡住
             raw = anchor + (self.ruleset.tick_size if side is Side.BUY else -self.ruleset.tick_size)
         price = self._round_tick(max(low, min(high, raw)))

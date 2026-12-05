@@ -81,7 +81,7 @@ class Terminal:
                 industries=industries_for(market_key),
                 float_ratios=float_ratios_for(market_key),
                 crowd_size=crowd_size,
-                crowd_activation_bps=600,
+                crowd_activation_bps=1_500,
             )
         self.cn = self.markets["CN"]
         self.us = self.markets["US"].worlds["USX"]
@@ -156,6 +156,22 @@ class Terminal:
             for t in world.trades[-20:][::-1]
         ]
         cny = self.multi.markets["CN:AAA"].market
+        day = self.days[min(self.cursor, len(self.days) - 1)]
+        open_ms = world.calendar.open_ms(day) if world.calendar.is_trading_day(day) else 0
+        today = [t for t in world.trades if t.ts >= open_ms] if open_ms else []
+        quote = {
+            "prev_close": (world.closes[-2] if len(world.closes) >= 2
+                           else (world._day_state or {}).get("previous_close")),
+            "open": today[0].price if today else None,
+            "high": max((t.price for t in today), default=None),
+            "low": min((t.price for t in today), default=None),
+            "vwap": (sum(t.price * t.qty for t in today) // max(1, sum(t.qty for t in today))
+                     if today else None),
+            "limit_low": (world.ruleset.price_band(world._day_state["previous_close"])[0]
+                          if world._day_state else None),
+            "limit_high": (world.ruleset.price_band(world._day_state["previous_close"])[1]
+                           if world._day_state else None),
+        }
         return {
             "market": market,
             "stock": stock,
@@ -167,6 +183,7 @@ class Terminal:
             "date": self.days[min(self.cursor, len(self.days) - 1)].isoformat(),
             "finished": self.cursor >= len(self.days),
             "last_price": world.book.last_price(),
+            "quote": quote,
             "bond": {
                 "held": world.ledger.balance(agent.bond),
                 "price": world.bond.price(),
@@ -622,6 +639,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             "ok": True,
             "bars": [
                 {"date": world.calendar.local_date(b.start_ms).isoformat(),
+                 "time": world.calendar.local_datetime(b.start_ms).strftime("%H:%M"),
                  "open": b.open, "high": b.high, "low": b.low, "close": b.close, "volume": b.volume}
                 for b in bars[-60:]
             ],
@@ -666,6 +684,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             "markets": {
                 key: {
                     "last_price": world.book.last_price(),
+            "quote": quote,
                     "trades": len(world.trades),
                     "events": [
                         {"id": e.event_id, "prototype": e.prototype_key, "left": e.remaining_days,
