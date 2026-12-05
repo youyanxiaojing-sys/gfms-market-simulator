@@ -931,40 +931,93 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
 
 
     def admin_policy(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """政策利率操作：只改政策利率，其余影响经债券、信贷、汇率、黄金逐日传导。"""
-        key = self.key(str(payload.get("market", "CN")), str(payload.get("stock", "AAA")))
-        if key is None:
-            return {"ok": False, "message": "没有这个市场或股票"}
-        world = self.multi.markets[key].market
-        state = world.macro.state
+        """货币政策：只改政策利率，债券、黄金即时重定价，信贷/汇率/基本面按模型逐日传导。"""
         action = str(payload.get("action", "raise"))
         bps = int(payload.get("bps", 25))
-        before_rate = state.policy_rate_bps
-        before_bond = world.bond.yield_bps
-        if action == "raise":
-            state.policy_rate_bps = max(0, min(1_500, state.policy_rate_bps + abs(bps)))
-        elif action == "cut":
-            state.policy_rate_bps = max(0, min(1_500, state.policy_rate_bps - abs(bps)))
-        elif action == "set":
-            state.policy_rate_bps = max(0, min(1_500, bps))
-        else:
+        scope = str(payload.get("scope", "market"))
+        market_key = str(payload.get("market", "CN"))
+        if market_key not in self.markets:
+            market_key = "CN"
+        targets = list(self.markets) if scope == "all" else [market_key]
+        if action not in ("raise", "cut", "set"):
             return {"ok": False, "message": "未知政策动作"}
-        # 债券收益率立即随政策利率重定价；信贷、汇率、黄金在下一个交易日按模型传导。
-        world.bond.yield_bps = max(10, min(2_000, 50 + state.policy_rate_bps + world.risk // 10))
-        self._audit({"kind": "policy", "market": key, "action": action,
-                     "before": before_rate, "after": state.policy_rate_bps, "day": self.cursor})
-        chain = (f"政策利率 {before_rate / 100:.2f}% → {state.policy_rate_bps / 100:.2f}%，"
-                 f"债券收益率 {before_bond / 100:.2f}% → {world.bond.yield_bps / 100:.2f}%；"
-                 "信贷、汇率、黄金与基本面将在下一交易日按模型传导。")
-        return {"ok": True, "message": chain,
-                "before": {"policy_rate_bps": before_rate, "bond_yield_bps": before_bond},
-                "after": {"policy_rate_bps": state.policy_rate_bps, "bond_yield_bps": world.bond.yield_bps}}
+        rows = []
+        for name in targets:
+            market = self.markets[name]
+            state = market.macro.state
+            before_rate = state.policy_rate_bps
+            if action == "raise":
+                state.policy_rate_bps = max(0, min(1_500, state.policy_rate_bps + abs(bps)))
+            elif action == "cut":
+                state.policy_rate_bps = max(0, min(1_500, state.policy_rate_bps - abs(bps)))
+            else:
+                state.policy_rate_bps = max(0, min(1_500, bps))
+            bond_before = gold_before = bond_after = gold_after = 0
+            for world in market.worlds.values():
+                if not bond_before:
+                    bond_before = world.bond.yield_bps
+                    gold_before = world.gold.price_cents
+                world.bond.yield_bps = max(10, min(2_000, 50 + state.policy_rate_bps + world.risk // 10))
+                # 黄金即时重定价：加息超出预期→金价下跌；降息→上涨
+                world.gold.advance(state.policy_rate_bps, state.inflation_bps, world.risk)
+                if not bond_after:
+                    bond_after = world.bond.yield_bps
+                    gold_after = world.gold.price_cents
+            world = market.worlds[MARKETS[name][0]]
+            self._audit({"kind": "policy", "market": name, "action": action,
+                         "before": before_rate, "after": state.policy_rate_bps, "day": self.cursor})
+            rows.append({
+                "market": name,
+                "policy_rate": [before_rate, state.policy_rate_bps],
+                "bond_yield": [bond_before, bond_after],
+                "gold": [gold_before, gold_after],
+            })
+        first = rows[0]
+        gold_move = (first["gold"][1] - first["gold"][0]) * 100 // max(1, first["gold"][0])
+        chain = (f"{first['market']} 政策利率 {first['policy_rate'][0]/100:.2f}% → {first['policy_rate'][1]/100:.2f}%，"
+                 f"债券收益率 {first['bond_yield'][0]/100:.2f}% → {first['bond_yield'][1]/100:.2f}%，"
+                 f"黄金 {first['gold'][0]/100:.0f} → {first['gold'][1]/100:.0f}（{gold_move:+.2f}%）。"
+                 "信贷、汇率与基本面会在接下来的交易日继续传导。")
+        if scope == "all":
+            chain = "全部市场：" + chain
+        return {"ok": True, "message": chain, "rows": rows}
+
+    def admin_overview(self, market: str = "CN") -> dict[str, Any]:
+        """控制台联动面板：把被控制量当前的值一次给全。"""
+        if market not in self.markets:
+            market = "CN"
+        model = self.markets[market]
+        world = model.worlds[MARKETS[market][0]]
+        prices = [w.book.last_price() for w in model.worlds.values() if w.book.last_price()]
+        return {
+            "ok": True, "market": market,
+            "policy_rate_bps": world.macro.state.policy_rate_bps,
+            "inflation_bps": world.macro.state.inflation_bps,
+            "credit_growth_bps": world.macro.state.credit_growth_bps,
+            "fx_index": world.macro.state.fx_index,
+            "bond_yield_bps": world.bond.yield_bps,
+            "gold_price": world.gold.price_cents,
+            "risk": world.risk,
+            "gold_factors": world.gold.explain()["factors"],
+            "stocks_up": sum(1 for p in prices if p and p > 0),
+            "breadth": len(prices),
+        }
 
     def admin_inject(self, payload: dict[str, Any]) -> dict[str, Any]:
         key = self.key(str(payload.get("market", "CN")), str(payload.get("stock", "AAA")))
         if key is None:
             return {"ok": False, "message": "没有这个市场或股票"}
-        world = self.multi.markets[key].market
+        scope = str(payload.get("scope", "stock"))
+        market_key = str(payload.get("market", "CN"))
+        if market_key not in self.markets:
+            market_key = "CN"
+        if scope == "all":
+            worlds = [market.worlds[stock] for market in self.markets.values() for stock in market.worlds]
+        elif scope == "market":
+            worlds = list(self.markets[market_key].worlds.values())
+        else:
+            worlds = [self.multi.markets[key].market]
+        world = worlds[0]
         prototype_key = str(payload.get("prototype", "supply_shock"))
         prototype = world.events.prototypes.get(prototype_key)
         # 幅度按原型区间分档推导；手填数值会被钳制在原型范围内，避免凭空造冲击。
@@ -1001,9 +1054,25 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             remaining_days=days,
             intervention=forced,
         )
-        if forced:
-            world.intervention_count += 1
-        world.events.active.append(instance)
+        applied = 0
+        for target in worlds:
+            if target is not world and target.events.prototypes.get(prototype_key) is not None:
+                target_reasons = target.events.validate(target.events.prototypes[prototype_key],
+                                                        {"halted": target.halted, "delisted": target.delisted})
+                if target_reasons and not forced:
+                    continue
+            target.events.active.append(EventInstance(
+                event_id=instance.event_id + applied,
+                prototype_key=prototype_key,
+                day_index=self.cursor,
+                duration_days=days,
+                effect_bps=effect,
+                remaining_days=days,
+                intervention=forced,
+            ))
+            if forced:
+                target.intervention_count += 1
+            applied += 1
         self._audit({
             "kind": "inject",
             "market": key,
@@ -1013,7 +1082,9 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             "day": self.cursor,
             "intervention": True,
         })
-        message = f"已注入「{prototype_key}」，幅度 {effect} 个基点（原型区间 {low}~{high}），持续 {days} 天"
+        scope_label = {"stock": "当前股票", "market": f"{market_key} 全市场", "all": "所有市场"}.get(scope, scope)
+        message = (f"已向{scope_label}注入「{prototype_key}」，幅度 {effect} 个基点"
+                   f"（原型区间 {low}~{high}），持续 {days} 天，共 {applied} 只股票")
         if clamped:
             message += "；手填数值超出原型区间，已按区间钳制"
         return {"ok": True, "message": message, "effect_bps": effect,
@@ -1525,6 +1596,10 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/sfc":
             world = self.terminal.multi.markets["CN:AAA"].market
             self._json({"ok": True, **world.sfc.summary()})
+            return
+        if parsed.path == "/api/admin/overview":
+            query = parse_qs(parsed.query)
+            self._json(self.terminal.admin_overview(query.get("market", ["CN"])[0]))
             return
         if parsed.path == "/api/admin/economy":
             query = parse_qs(parsed.query)

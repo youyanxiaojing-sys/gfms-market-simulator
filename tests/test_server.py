@@ -893,3 +893,29 @@ def test_event_injection_is_bounded_by_prototype_range() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_policy_scope_all_and_crisis_injection_hits_every_market() -> None:
+    server, base = start_server()
+    try:
+        before = [get_json(base + f"/api/admin/overview?market={name}")["policy_rate_bps"]
+                  for name in ("CN", "US", "JP", "EU")]
+        result = post_json(base + "/api/admin/policy",
+                           {"market": "CN", "action": "raise", "bps": 25, "scope": "all"})
+        assert result["ok"] is True and len(result["rows"]) == 4
+        after = [get_json(base + f"/api/admin/overview?market={name}")["policy_rate_bps"]
+                 for name in ("CN", "US", "JP", "EU")]
+        assert all(a > b for a, b in zip(after, before))
+
+        injected = post_json(base + "/api/admin/inject",
+                             {"market": "CN", "stock": "AAA",
+                              "prototype": "global_financial_crisis",
+                              "severity": "extreme", "scope": "all", "days": 2})
+        assert injected["ok"] is True
+        assert "共 30 只股票" in injected["message"]
+        terminal = server.RequestHandlerClass.terminal
+        active = sum(1 for link in terminal.multi.markets.values() if link.market.events.active)
+        assert active == 30
+    finally:
+        server.shutdown()
+        server.server_close()
