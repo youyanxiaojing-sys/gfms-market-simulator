@@ -28,5 +28,7 @@ def test_compare_without_events_matches_itself() -> None:
 def test_removing_events_changes_the_world_line() -> None:
     kwargs = build_kwargs()
     result = compare(11, disabled_prototypes=("supply_shock", "demand_boom", "policy_tightening"), **kwargs)
-    assert result["base_events"] >= result["alt_events"]
-    assert result["same_line"] is False or result["base_events"] == 0
+    # 一级微事件是泊松计数，两个世界的事件总数不具可比性；
+    # 真正要验的是“去掉核心事件后世界线不同”。
+    assert result["same_line"] is False
+    assert result["alt_events"] > 0

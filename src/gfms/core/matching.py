@@ -29,6 +29,7 @@ class RejectReason(str, Enum):
     DUPLICATE_CLIENT_ID = "duplicate_client_id"
     UNKNOWN_ORDER = "unknown_order"
     NOT_MARKETABLE = "not_marketable"
+    CIRCUIT_BREAKER = "circuit_breaker"
 
 
 # ---------- 输入 ----------

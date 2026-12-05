@@ -773,3 +773,46 @@ def test_classroom_scenarios_and_run() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_auth_roles_gate_reveal_and_admin() -> None:
+    import urllib.error
+
+    from gfms.server.auth import Role
+
+    server = create_server(port=0, seed=20_261_202, auth=True)
+    terminal = server.RequestHandlerClass.terminal
+    terminal.users.add_user("teacher1", "pass1234", Role.TEACHER)
+    terminal.users.add_user("admin1", "pass1234", Role.ADMIN)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        def login(name: str) -> str:
+            data = post_json(base + "/api/login", {"name": name, "password": "pass1234"})
+            assert data["ok"] is True
+            return data["token"]
+
+        def get(path: str, token: str | None):
+            request = urllib.request.Request(base + path)
+            if token:
+                request.add_header("X-Auth-Token", token)
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return json.loads(response.read().decode("utf-8"))
+
+        teacher = login("teacher1")
+        admin = login("admin1")
+        assert get("/api/reveal", teacher)["ok"] is True
+        assert get("/api/reveal", admin)["ok"] is True
+
+        for path, token in (("/api/reveal", None), ("/api/admin/status", teacher)):
+            try:
+                get(path, token)
+                raise AssertionError("应当被拒绝：" + path)
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 403
+        status = get("/api/admin/status", admin)
+        assert "markets" in status and "paused" in status
+    finally:
+        server.shutdown()
+        server.server_close()

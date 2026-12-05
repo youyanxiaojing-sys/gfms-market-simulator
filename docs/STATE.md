@@ -62,6 +62,12 @@
 | 代理注意力与新闻可见性 | 部分实现（注意力 2-5 级，低等级代理看不到高级事件；传播速度未做） | `src/gfms/lab/market.py`、`tests/test_events.py` |
 | 事件原型、生命周期与冲突校验 | 部分实现（82 个原型、五个等级、九种作用范围；一致性检查含前置条件/资源占用/停产矛盾/幅度校验，抽样与注入都走检查；强制注入带干预标记；生命周期四段、关系只有互斥） | `src/gfms/core/events.py`、`src/gfms/content/prototypes.py`、`tests/test_consistency.py` |
 | 事件频率统计 | 已验证（按等级计数、每日频率、一二级占比，/api/events/stats） | `src/gfms/core/eventstats.py`、`tests/test_eventstats.py` |
+| 事件频率量级 | 已验证（一级事件按泊松计数，实测约每日三十条，一二级占 99% 以上） | `src/gfms/core/events.py`、`tests/test_frequency.py` |
+| 冰山单 | 已验证（父单拆子单，盘口只见露出量，成交后自动补单） | `src/gfms/lab/market.py`、`tests/test_iceberg.py` |
+| 熔断与波动中断 | 已验证（单日波动触及阈值后撤单并暂停交易，次日恢复；美股规则集启用百分之五） | `src/gfms/core/ruleset.py`、`tests/test_breaker.py` |
+| 角色与口令 | 已验证（PBKDF2 口令哈希、五类角色、管理接口与真值揭示按角色放行；单机默认关闭） | `src/gfms/server/auth.py`、`tests/test_server.py` |
+| 快照跨版本迁移 | 已验证（版本二快照可加载版本一，缺失字段补默认；过新版本拒绝） | `src/gfms/lab/snapshot.py`、`tests/test_snapshot_migration.py` |
+
 | 新闻文本多变体与重复率 | 部分实现（核心三类各三套变体，按事件号确定性选；重复率接口） | `src/gfms/core/news.py`、`tests/test_events.py` |
 | 新闻披露 | 部分实现（来源类型、可信度、公布延迟；尚未接代理注意力） | `src/gfms/core/news.py`、`tests/test_events.py` |
 | 典型事实统计 | 已验证（三十种子×1250 日完整口径：峰度 49.9、收益自相关 0.034、平方收益自相关 0.058、杠杆 −0.08、量价 +0.32，五项接受带全部通过） | `docs/evidence/research-report.txt`、`docs/adr/ADR-0006-typical-facts-calibration.md` |

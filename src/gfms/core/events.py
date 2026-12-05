@@ -134,26 +134,32 @@ class EventWorld:
             prototype = self.prototypes[key]
             if self.validate(prototype, facts):
                 continue
-            draw = int(rng_for(key, day_index).integers(0, 100_000))
-            if draw >= prototype.risk_per_100k(month, modifier_pct):
-                continue
-            low, high = prototype.duration_days
-            duration = int(rng_for(key, day_index).integers(low, high + 1))
-            effect_low, effect_high = prototype.effect_bps
-            effect = int(rng_for(key, day_index).integers(effect_low, effect_high + 1))
-            instance = EventInstance(
-                event_id=self._next_id,
-                prototype_key=key,
-                day_index=day_index,
-                duration_days=duration,
-                effect_bps=effect,
-                remaining_days=duration,
-            )
-            self._next_id += 1
-            self.active.append(instance)
-            self._active_tags.update(prototype.conflicts)
-            self._active_resources.update(prototype.resources)
-            spawned.append(instance)
+            generator = rng_for(key, day_index)
+            rate = prototype.risk_per_100k(month, modifier_pct)
+            if prototype.level == 1:
+                # 一级微事件按泊松计数，允许一天内发生多条，
+                # 这是任务书“一级每个模拟日数十至数百条”的量级来源。
+                count = int(generator.poisson(rate / 400)) if rate else 0
+            else:
+                count = 1 if int(generator.integers(0, 100_000)) < rate else 0
+            for _ in range(min(count, 5 if prototype.level == 1 else 1)):
+                low, high = prototype.duration_days
+                duration = int(generator.integers(low, high + 1))
+                effect_low, effect_high = prototype.effect_bps
+                effect = int(generator.integers(effect_low, effect_high + 1))
+                instance = EventInstance(
+                    event_id=self._next_id,
+                    prototype_key=key,
+                    day_index=day_index,
+                    duration_days=duration,
+                    effect_bps=effect,
+                    remaining_days=duration,
+                )
+                self._next_id += 1
+                self.active.append(instance)
+                self._active_tags.update(prototype.conflicts)
+                self._active_resources.update(prototype.resources)
+                spawned.append(instance)
         return spawned
 
     def daily_drift_bps(self) -> int:

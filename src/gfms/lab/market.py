@@ -270,6 +270,11 @@ class MarketWorld:
         self.adjust_events: list[tuple[int, int]] = []
         # 多尺度反馈：金融冲击经过不同滞后才进入实体经济（任务书 5.5 / A14）。
         self._lagged: list[tuple[int, str, int]] = []
+        # 冰山单父单状态：父键 -> 剩余总量、每份露出量、方向、价格、已发份数
+        self._icebergs: dict[str, dict] = {}
+        self._frozen_client: dict[int, str] = {}
+        self.breaker_active = False
+        self.breaker_count = 0
 
         sec_unit = f"SEC:{stock}"
         self._issuer = self.ledger.create_account("issuer", AccountType.EQUITY, sec_unit, "发行在外股份", True)
@@ -600,6 +605,7 @@ class MarketWorld:
                     {"agent": key, "index": index, "band": band, "day": day.isoformat()},
                 )
 
+        self.breaker_active = False
         self._sfc_step()
         self._schedule_crowd(day, windows)
         self._schedule_feedback()
@@ -735,6 +741,36 @@ class MarketWorld:
             ts=ts, previous_close=mid,
         )
 
+
+    def _check_breaker(self, day: date, ts: int) -> None:
+        """单日波动触及阈值时熔断：撤掉全部挂单并暂停新订单。"""
+        threshold = self.ruleset.circuit_breaker_bps
+        if not threshold or self.breaker_active or self._day_state is None:
+            return
+        reference = self._day_state["previous_close"]
+        last = self.book.last_price()
+        if not reference or last is None:
+            return
+        move = abs(last - reference) * 10_000 // max(1, reference)
+        if move < threshold:
+            return
+        self.breaker_active = True
+        self.breaker_count += 1
+        for order in self.book.open_orders():
+            self.cancel_order(order.order_id, ts)
+        self.news.append(
+            Disclosure(
+                event_id=-(len(self.news) + 1),
+                publish_day=self._day_index,
+                source=SourceType.OFFICIAL,
+                credibility_bps=9_500,
+                text=f"波动触及阈值（{move / 100:.2f}%），触发熔断，当日暂停交易",
+                true_effect_bps=-move,
+            )
+        )
+        self.causal_log.append({"day": self._day_index, "source": "circuit_breaker",
+                                "target": "market", "amount": -move})
+
     def _pump(self, until_ms: int) -> None:
         day = self._day_state["day"]
         while True:
@@ -751,6 +787,7 @@ class MarketWorld:
                     day,
                     event.time_ms,
                 )
+            self._check_breaker(day, event.time_ms)
 
 
     def _finalize_day(self) -> str:
@@ -792,6 +829,30 @@ class MarketWorld:
             return self._finalize_day()
         return None
 
+
+    def place_iceberg(self, agent_key: str, side: Side, total_qty: int, display_qty: int,
+                      price: int, *, client_order_id: str, ts: int) -> list[object]:
+        """冰山单：盘口只露出 display_qty，成交完自动补下一份。"""
+        display_qty = max(self.ruleset.lot_size, min(display_qty, total_qty))
+        self._icebergs[client_order_id] = {
+            "agent": agent_key, "side": side, "remaining": total_qty,
+            "display": display_qty, "price": price, "seq": 0,
+        }
+        return self._iceberg_child(client_order_id, ts)
+
+    def _iceberg_child(self, parent: str, ts: int) -> list[object]:
+        state = self._icebergs.get(parent)
+        if state is None or state["remaining"] <= 0:
+            return []
+        chunk = min(state["display"], state["remaining"])
+        child_id = f"{parent}#{state['seq']}"
+        state["seq"] += 1
+        state["remaining"] -= chunk
+        return self.place_order(
+            state["agent"], state["side"], chunk, price=state["price"],
+            client_order_id=child_id, ts=ts,
+        )
+
     def place_order(
         self,
         agent_key: str,
@@ -807,6 +868,8 @@ class MarketWorld:
     ) -> list[object]:
         """玩家与代理共用的下单入口：先校验规则，再冻结，再交给撮合。"""
         agent = self._agents[agent_key]
+        if self.breaker_active:
+            return [Rejected(client_order_id, RejectReason.CIRCUIT_BREAKER, ts)]
         if not self.ruleset.is_valid_quantity(qty):
             return [Rejected(client_order_id, RejectReason.INVALID, ts)]
         if price is None:
@@ -892,6 +955,7 @@ class MarketWorld:
                     cash_frozen=carried_cash,
                 )
                 self._frozen_by_client[event.client_order_id] = event.order_id
+                self._frozen_client[event.order_id] = event.client_order_id
             elif isinstance(event, Trade):
                 self._settle(event)
             elif isinstance(event, Cancelled):
@@ -1504,6 +1568,11 @@ class MarketWorld:
             if frozen.remaining_qty == 0:
                 self._refund_remaining_cash(frozen, trade.ts)
                 del self._frozen[frozen.order_id]
+                client = self._frozen_client.pop(frozen.order_id, None)
+                if client and "#" in client:
+                    parent = client.rsplit("#", 1)[0]
+                    if parent in self._icebergs:
+                        self._iceberg_child(parent, trade.ts)
         self.trades.append(trade)
 
     def _order_of(self, trade: Trade, agent_key: str) -> FrozenOrder:
@@ -1636,6 +1705,7 @@ class MarketWorld:
             "vol_memory_bps": self.vol_memory_bps,
             "vol_ratio": self.vol_fast_bps * 100 // max(20, self.vol_slow_bps),
             "sfc_money": self.sfc.money_created - self.sfc.money_destroyed,
+            "breaker_count": self.breaker_count,
             "news_count": len(self.news),
             "rng": self.rng.light_state(),
         }

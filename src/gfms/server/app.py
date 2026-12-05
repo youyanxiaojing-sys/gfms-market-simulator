@@ -43,6 +43,7 @@ from gfms.lab.market import MarketWorld
 from gfms.lab.multi import MultiMarket
 from gfms.lab.stockmarket import StockMarket
 from gfms.lab.classroom import buy_and_hold, luck_percentile, momentum, run_class
+from gfms.server.auth import ADMIN_ROLES, TEACHER_ROLES, Role, UserStore
 
 PLAYER = "agent:000"
 DEFAULT_PORT = 8765
@@ -112,6 +113,8 @@ class Terminal:
         self.paused = False
         self.speed = 60
         self.classroom_mode = False
+        self.auth_enabled = False
+        self.users = UserStore()
         self.teacher_key = "teacher"
         self.seen_teacher = False
         self.cn.set_region_exposure("port", {"AAA": 100, "BBB": 30, "CCC": 60})
@@ -1227,11 +1230,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+
+    def _token(self) -> str | None:
+        header = self.headers.get("X-Auth-Token")
+        if header:
+            return header
+        query = parse_qs(urlparse(self.path).query)
+        return query.get("token", [None])[0]
+
+    def _require(self, roles: set[Role]) -> bool:
+        if not self.terminal.auth_enabled:
+            return True
+        if self.terminal.users.allowed(self._token(), roles):
+            return True
+        self._json({"ok": False, "message": "需要登录且角色不足"}, 403)
+        return False
+
     def _json(self, payload: Any, status: int = 200) -> None:
         self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if self.terminal.auth_enabled:
+            if parsed.path in ("/admin", "/api/admin/status", "/api/admin/sessions"):
+                if not self._require(ADMIN_ROLES):
+                    return
+            elif parsed.path in ("/teacher", "/api/reveal", "/api/classroom/scenarios"):
+                if not self._require(TEACHER_ROLES):
+                    return
+        self._do_GET(parsed)
+        return
+
+    def _do_GET(self, parsed) -> None:  # noqa: N802
         if parsed.path in ("/", "/index.html"):
             return self._send(200, self.page, "text/html; charset=utf-8")
         if parsed.path == "/admin":
@@ -1348,7 +1378,34 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self.terminal.state(market, stock))
         self._json({"ok": False, "message": "not found"}, 404)
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/api/login":
+            self._handle_login()
+            return
+        if self.terminal.auth_enabled and path.startswith("/api/admin/"):
+            if not self._require(ADMIN_ROLES):
+                return
+        if self.terminal.auth_enabled and path in ("/api/classroom/run", "/api/reveal"):
+            if not self._require(TEACHER_ROLES):
+                return
+        self._do_POST()
+        return
+
+    def _handle_login(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError:
+            return self._json({"ok": False, "message": "请求体不是合法 JSON"}, 400)
+        token = self.terminal.users.login(str(payload.get("name", "")), str(payload.get("password", "")))
+        if token is None:
+            self._json({"ok": False, "message": "用户名或口令错误"}, 401)
+            return
+        role = self.terminal.users.role_of(token)
+        self._json({"ok": True, "token": token, "role": role.value if role else ""})
+
+    def _do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", "0"))
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
@@ -1382,10 +1439,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "message": f"参数错误：{exc}"}, 400)
 
 
-def create_server(port: int = DEFAULT_PORT, seed: int = 20_261_202, db: str | None = None) -> HTTPServer:
+def create_server(port: int = DEFAULT_PORT, seed: int = 20_261_202, db: str | None = None,
+                  auth: bool = False) -> HTTPServer:
     page = (Path(__file__).with_name("static") / "index.html").read_bytes()
     store = Store(db) if db else None
-    handler = type("BoundHandler", (Handler,), {"terminal": Terminal(seed=seed, store=store), "page": page})
+    terminal = Terminal(seed=seed, store=store)
+    terminal.auth_enabled = bool(auth)
+    handler = type("BoundHandler", (Handler,), {"terminal": terminal, "page": page})
     return HTTPServer(("127.0.0.1", port), handler)
 
 

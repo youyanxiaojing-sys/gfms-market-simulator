@@ -44,6 +44,8 @@ class Ruleset:
     t_plus_one: bool
     fees: FeeSchedule
     sessions: tuple[SessionSpec, ...]
+    # 熔断阈值：单日内相对前收盘的波动达到该基点后暂停交易，零表示不启用。
+    circuit_breaker_bps: int = 0
     sources: tuple[str, ...] = field(default_factory=tuple)
     notes: str = ""
 
@@ -74,7 +76,8 @@ US = Ruleset(
     t_plus_one=False,
     fees=FeeSchedule(commission_bps=0, min_commission=0, sell_tax_bps=0),
     sessions=(SessionSpec("09:30", "16:00"),),
-    sources=("阶段一简化：连续竞价、无涨跌幅、T+0；集合竞价与盘前盘后待阶段一后续补",),
+    circuit_breaker_bps=500,
+    sources=("阶段一简化：连续竞价、无涨跌幅、T+0；LULD 式熔断按百分之五简化",),
     notes="零佣金按零售经纪商常见形态简化；交易所费用未计入。",
 )
 
