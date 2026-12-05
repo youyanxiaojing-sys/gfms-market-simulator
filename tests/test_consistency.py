@@ -58,3 +58,16 @@ def test_forced_injection_is_marked_as_intervention() -> None:
     assert world.intervention_count == 1
     assert world.events.active[-1].intervention is True
     assert any(item["kind"] == "inject" for item in terminal.audit)
+
+
+def test_active_event_can_suppress_another_category() -> None:
+    events = EventWorld()
+    crisis = EventPrototype("crisis", "finance", 4, 100, duration_days=(2, 4),
+                            effect_bps=(-300, -100), suppresses=("boom",))
+    boom = EventPrototype("boom", "demand", 2, 100, duration_days=(2, 4),
+                          effect_bps=(50, 150), conflicts=("boom",))
+    events.register(crisis)
+    events.register(boom)
+    events._suppressed = {"boom"}
+    reasons = events.validate(boom, {})
+    assert any("抑制" in reason for reason in reasons)

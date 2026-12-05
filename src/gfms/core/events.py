@@ -37,6 +37,7 @@ class EventPrototype:
     disclosure_lag_days: int = 0
     source_type: str = ""
     followups: tuple[str, ...] = ()
+    suppresses: tuple[str, ...] = ()  # 本事件存续期间压制的类别标签
     template: str = ""
 
     def risk_per_100k(self, month: int, modifier_pct: int) -> int:
@@ -96,6 +97,7 @@ class EventWorld:
     _next_id: int = 1
     _active_tags: set[str] = field(default_factory=set)
     _active_resources: set[str] = field(default_factory=set)
+    _suppressed: set[str] = field(default_factory=set)
     _scheduled: list[tuple[int, str]] = field(default_factory=list)  # 自激：待触发的后续事件
 
     def register(self, prototype: EventPrototype) -> None:
@@ -120,6 +122,9 @@ class EventWorld:
                 reasons.append(f"资源占用冲突：{resource}")
         if any(tag in self._active_tags for tag in prototype.conflicts):
             reasons.append("与持续事件互斥")
+        blocked = self._suppressed & set(prototype.conflicts)
+        if blocked:
+            reasons.append("被存续事件抑制：" + "、".join(sorted(blocked)))
         if facts.get("halted") and max(prototype.effect_bps) > 0:
             reasons.append("工厂已停产，不能出现正向扩产事件")
         low, high = prototype.effect_bps
@@ -187,6 +192,7 @@ class EventWorld:
                 self.active.append(instance)
                 self._active_tags.update(prototype.conflicts)
                 self._active_resources.update(prototype.resources)
+                self._suppressed.update(prototype.suppresses)
                 spawned.append(instance)
                 if prototype.level >= 3 and prototype.followups:
                     for follow_key in prototype.followups:
@@ -203,8 +209,10 @@ class EventWorld:
         self.active = [e for e in self.active if e.lifecycle is not Lifecycle.ENDED]
         self._active_tags = set()
         self._active_resources = set()
+        self._suppressed = set()
         for event in self.active:
             prototype = self.prototypes.get(event.prototype_key)
             if prototype is not None:
                 self._active_tags.update(prototype.conflicts)
                 self._active_resources.update(prototype.resources)
+                self._suppressed.update(prototype.suppresses)
