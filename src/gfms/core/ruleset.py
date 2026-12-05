@@ -46,6 +46,7 @@ class Ruleset:
     sessions: tuple[SessionSpec, ...]
     # 熔断阈值：单日内相对前收盘的波动达到该基点后暂停交易，零表示不启用。
     circuit_breaker_bps: int = 0
+    closing_auction: bool = False
     sources: tuple[str, ...] = field(default_factory=tuple)
     notes: str = ""
 
@@ -91,6 +92,7 @@ CN = Ruleset(
     t_plus_one=True,
     fees=FeeSchedule(commission_bps=3, min_commission=500, sell_tax_bps=5),
     sessions=(SessionSpec("09:30", "11:30"), SessionSpec("13:00", "15:00")),
+    closing_auction=False,  # 默认关闭：集中撮合会压低波动聚集，需要时在内容包里打开
     sources=(
         "整手 100 股、±10% 涨跌幅、T+1：待以交易所规则原文复核（阶段一待确认）",
         "印花税 0.05%（卖出单边，2023-08-28 起减半）",

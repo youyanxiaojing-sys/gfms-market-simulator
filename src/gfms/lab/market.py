@@ -275,6 +275,7 @@ class MarketWorld:
         self._frozen_client: dict[int, str] = {}
         self.breaker_active = False
         self.breaker_count = 0
+        self.closing_auction_trades = 0
 
         sec_unit = f"SEC:{stock}"
         self._issuer = self.ledger.create_account("issuer", AccountType.EQUITY, sec_unit, "发行在外股份", True)
@@ -606,6 +607,12 @@ class MarketWorld:
                 )
 
         self.breaker_active = False
+        if self.ruleset.closing_auction:
+            self.scheduler.schedule(
+                max(open_ms, max(end for _, end in windows) - 300_000),
+                Phase.ORDER, f"cau#{day.isoformat()}", "close_auction",
+                {"day": day.isoformat()},
+            )
         self._sfc_step()
         self._schedule_crowd(day, windows)
         self._schedule_feedback()
@@ -742,6 +749,22 @@ class MarketWorld:
         )
 
 
+
+    def _run_closing_auction(self, day: date, ts: int) -> None:
+        """收盘集合竞价：最后五分钟集中撮合，价格取最大成交量、最小不平衡、最接近参考价。"""
+        self.book.begin_auction()
+        for key in self.agent_keys():
+            if key in self._exclude_from_auto:
+                continue
+            self._agent_order(key, 99, day, ts, prefix="cau:")
+        reference = self.book.last_price() or (self._day_state or {}).get("previous_close", 10_000)
+        for event in self.book.uncross(reference, ts):
+            if isinstance(event, Trade):
+                self._settle(event)
+                self.closing_auction_trades += 1
+            elif isinstance(event, Cancelled):
+                self._unfreeze(event.order_id, event.remaining_qty, ts)
+
     def _check_breaker(self, day: date, ts: int) -> None:
         """单日波动触及阈值时熔断：撤掉全部挂单并暂停新订单。"""
         threshold = self.ruleset.circuit_breaker_bps
@@ -778,7 +801,9 @@ class MarketWorld:
             if event is None:
                 break
             self.clock.advance_to(event.time_ms)
-            if event.kind == "crowd_order":
+            if event.kind == "close_auction":
+                self._run_closing_auction(day, event.time_ms)
+            elif event.kind == "crowd_order":
                 self._crowd_order(event.payload, event.time_ms)
             elif event.kind == "agent_order":
                 self._agent_order(
@@ -1706,6 +1731,7 @@ class MarketWorld:
             "vol_ratio": self.vol_fast_bps * 100 // max(20, self.vol_slow_bps),
             "sfc_money": self.sfc.money_created - self.sfc.money_destroyed,
             "breaker_count": self.breaker_count,
+            "closing_auction_trades": self.closing_auction_trades,
             "news_count": len(self.news),
             "rng": self.rng.light_state(),
         }

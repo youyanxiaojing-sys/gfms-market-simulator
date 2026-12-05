@@ -80,6 +80,7 @@
 | 审计日志 | 已验证（管理员操作全部入输入日志，审计条目带哈希链） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 会话边界查询 | 已验证（列出开盘/午休/收盘时刻，标注当天是否处于盘中） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 盘中分段推进（多市场） | 已验证（共享账本的多股票市场分段与整日摘要逐日一致；终端可按上午收盘/下午开盘/收盘推进，盘中未走完时拒绝整日推进） | `src/gfms/lab/market.py`、`src/gfms/lab/multi.py`、`tests/test_intraday.py`、`tests/test_server.py` |
+| 收盘集合竞价 | 已验证（规则集开关，最后五分钟集中撮合；默认关闭，打开会压低波动聚集，属明确记录的权衡） | `src/gfms/lab/market.py`、`tests/test_closing_auction.py` |
 | 集合竞价 / 涨跌停板撮合 | 部分实现（引擎级竞价通过、世界与终端开启；涨跌停状态识别与封板提示；封板排队撮合细节未做） | `src/gfms/core/matching.py`、`tests/test_matching.py` |
 | 研究导出（CSV / 可复现包） | 已验证（成交明细 CSV、种子与摘要链 JSON、命令脚本） | `src/gfms/lab/export.py`、`scripts/export_run.py`、`tests/test_export.py` |
 | 复盘报告导出 | 已验证（可打印 HTML：表现、复盘、成交、模型局限、免责声明） | `src/gfms/server/app.py`、`tests/test_server.py` |
