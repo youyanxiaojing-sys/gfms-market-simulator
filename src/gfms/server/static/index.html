@@ -90,15 +90,21 @@
   #industry{background:#080d15;border:1px solid var(--line-soft);border-radius:2px}
   .col.left{border-right:1px solid #2f4a70;padding-right:12px}
   .col.right{border-left:1px solid #2f4a70;padding-left:12px}
-  .list{height:236px;overflow:auto;font-size:12px}
+  .list{height:250px;overflow-y:scroll;font-size:12px;padding-bottom:10px}
   /* 固定高度，内容多少都不改变板块尺寸 */
-  #book{display:block;height:168px;overflow:auto}
-  #trades{display:block;height:250px;overflow:auto}
-  #orders{display:block;height:132px;overflow:auto}
-  #index-members{display:block;height:196px;overflow:auto}
-  #watch-list{height:38px;overflow:auto}
-  #alerts{height:34px;overflow:auto}
-  #facts,#risk,#limits{height:132px;overflow:auto}
+  #book{display:block;height:180px;overflow-y:scroll}
+  #trades{display:block;height:300px;overflow-y:scroll;padding-bottom:10px}
+  #trades button{padding:2px 6px;font-size:11px}
+  #orders{display:block;height:150px;overflow-y:scroll}
+  #index-members{display:block;height:220px;overflow-y:scroll;padding-bottom:8px}
+  #watch-list{min-height:38px;max-height:64px;overflow-y:auto}
+  #alerts{min-height:34px;max-height:64px;overflow-y:auto}
+  #facts,#risk,#limits{height:160px;overflow-y:scroll;padding-bottom:10px}
+  /* 滚动区底部渐隐：不再生硬切断半行字，同时提示下面还有内容 */
+  #trades,#index-members,#facts,#risk,#limits,#news{
+    -webkit-mask-image:linear-gradient(180deg,#000 calc(100% - 16px),transparent);
+    mask-image:linear-gradient(180deg,#000 calc(100% - 16px),transparent)}
+  #trades,#index-members,#facts,#risk,#limits,#news{padding-bottom:16px}
   .news-item{padding:6px 0;border-bottom:1px solid var(--line-soft);display:flex;flex-direction:column;gap:2px;line-height:1.5}
   .news-item .src{font-size:10px;color:var(--accent-2);letter-spacing:.08em;opacity:.85}
   .bottom-grid{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:10px;margin-top:10px}
@@ -968,7 +974,8 @@ async function refresh(light){
   drawKline(kb.bars || []);
 
   $('news').innerHTML = (s.news || []).map(n =>
-    `<div class="row"><span>${n.text}</span><span class="muted">${n.source} · 可信度 ${(n.credibility/100).toFixed(0)}%</span></div>`).join('')
+    `<div class="news-item"><div>${n.text}</div>` +
+    `<div class="src">${n.source} · 可信度 ${(n.credibility/100).toFixed(0)}%</div></div>`).join('')
     || '<div class="muted">暂无新闻</div>';
 }
 
