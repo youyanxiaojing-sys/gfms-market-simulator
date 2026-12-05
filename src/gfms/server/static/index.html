@@ -301,9 +301,38 @@
     </div>
   </div>
 
+<button id="auto-toggle" onclick="toggleAuto()" style="position:fixed;top:10px;right:120px;z-index:40">▶ 开始</button>
 <button id="console-toggle" onclick="toggleConsole()">控制台</button>
 <aside id="console-drawer" aria-label="控制台">
   <div class="drawer-head"><h3>控制台 / CONSOLE</h3><button onclick="toggleConsole()">关闭</button></div>
+
+  <div class="drawer-section">
+    <h4>自动运行
+      <span class="tip" data-tip="点开始后，世界会自己往前走：每秒推进一小段模拟时间，价格、K 线、成交、新闻都会自动变化，你不用一直点。选速度可以调快慢；暂停后停在当前时刻。">?</span>
+    </h4>
+    <div class="ctl-row">
+      <button onclick="toggleAuto(true)">开始</button>
+      <button onclick="toggleAuto(false)">暂停</button>
+      <select id="cm-speed">
+        <option value="5">慢（每秒 5 分钟）</option>
+        <option value="15" selected>中（每秒 15 分钟）</option>
+        <option value="45">快（每秒 45 分钟）</option>
+      </select>
+      <span id="cm-auto-state" class="hint">已暂停</span>
+    </div>
+  </div>
+
+  <div class="drawer-section">
+    <h4>玩家资金
+      <span class="tip" data-tip="你就是市场里的一个参与者。这里可以直接给你的账户加钱或减钱，走的是管理员调整账户的复式过账，会写进审计；加完立刻能用来下单。">?</span>
+    </h4>
+    <div class="ctl-row">
+      <input id="cm-capital" type="number" value="100000000" step="1000000" style="flex:1 1 140px">
+      <button onclick="consoleCapital(1)">加资金</button>
+      <button onclick="consoleCapital(-1)">扣资金</button>
+    </div>
+    <div class="hint">金额单位是本币最小单位：100000000 = 1,000,000.00 元。</div>
+  </div>
 
   <div class="drawer-section">
     <h4>时间
@@ -419,6 +448,34 @@ async function showCalendar(){
     panel.innerHTML = `<b>今日阶段</b>：${phases}<br><b>经济数据</b>：${upcoming}`;
     panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
   }catch(e){ panel.textContent = '日历加载失败'; panel.style.display = 'block'; }
+}
+
+
+let autoTimer = null;
+function toggleAuto(force){
+  const want = (force === true) ? true : (force === false ? false : autoTimer === null);
+  if (want && autoTimer === null) {
+    const speed = Number((document.getElementById('cm-speed') || {}).value || 15);
+    autoTimer = setInterval(async () => {
+      try {
+        await consoleApi('/api/tick', {minutes: speed});
+        await refresh(); await refreshOverview();
+      } catch (e) {}
+    }, 1000);
+    document.getElementById('auto-toggle').textContent = '⏸ 暂停';
+    const state = document.getElementById('cm-auto-state'); if (state) state.textContent = '运行中';
+    period = 'minute'; const sel = document.getElementById('period'); if (sel) sel.value = 'minute';
+  } else if (!want && autoTimer !== null) {
+    clearInterval(autoTimer); autoTimer = null;
+    document.getElementById('auto-toggle').textContent = '▶ 开始';
+    const state = document.getElementById('cm-auto-state'); if (state) state.textContent = '已暂停';
+  }
+}
+async function consoleCapital(sign){
+  const amount = Number(document.getElementById('cm-capital').value || 0) * sign;
+  const d = await consoleApi('/api/admin/capital', {market, amount});
+  await consoleMessage(d.message || '操作失败');
+  refresh(); refreshOverview();
 }
 
 function toggleConsole(){ document.getElementById('console-drawer').classList.toggle('open'); refreshOverview(); }

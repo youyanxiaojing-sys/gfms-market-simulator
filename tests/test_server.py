@@ -919,3 +919,55 @@ def test_policy_scope_all_and_crisis_injection_hits_every_market() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_tick_advances_intraday_and_rolls_days() -> None:
+    server, base = start_server()
+    try:
+        first = post_json(base + "/api/tick", {"minutes": 120})
+        assert first["ok"] is True and first["day"] == 0
+        post_json(base + "/api/tick", {"minutes": 240})
+        post_json(base + "/api/tick", {"minutes": 240})
+        state = get_json(base + "/api/state")
+        assert state["day"] >= 1
+        assert state["totals"]["currency"] == 0
+        assert state["totals"]["securities"] == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_admin_can_add_player_capital_through_ledger() -> None:
+    server, base = start_server()
+    try:
+        before = get_json(base + "/api/state")["account"]["cash"]
+        result = post_json(base + "/api/admin/capital", {"market": "CN", "amount": 50_000_000})
+        assert result["ok"] is True
+        after = get_json(base + "/api/state")["account"]["cash"]
+        assert after == before + 50_000_000
+        state = get_json(base + "/api/state")
+        assert state["totals"]["currency"] == 0
+        status = get_json(base + "/api/admin/status")
+        assert any(item["kind"] == "capital" for item in status["audit"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_industry_sensitivity_scales_same_event_differently() -> None:
+    server, base = start_server()
+    try:
+        result = post_json(base + "/api/admin/inject",
+                           {"market": "CN", "stock": "AAA", "prototype": "supply_shock",
+                            "severity": "heavy", "scope": "market", "days": 2})
+        assert result["ok"] is True
+        terminal = server.RequestHandlerClass.terminal
+        effects = {}
+        for stock in ("AAA", "CCC"):
+            world = terminal.multi.markets[f"CN:{stock}"].market
+            effects[stock] = abs(world.events.active[-1].effect_bps)
+        # 能源（CCC）对供给冲击的敏感度高于科技（AAA）
+        assert effects["CCC"] > effects["AAA"]
+    finally:
+        server.shutdown()
+        server.server_close()

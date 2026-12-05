@@ -141,6 +141,58 @@ class MultiMarket:
         self.carry_flow[target_key] = self.carry_flow.get(target_key, 0) + received
         return moved
 
+
+    def tick(self, day: date, minutes: int = 15) -> dict[str, object]:
+        """把每个市场向前推进若干模拟分钟；跨日时返回 finished。"""
+        if self._day != day:
+            self._day = day
+            self._finalized = set()
+            self._today_drift = None
+        self._start_composite_day()
+        closed: dict[str, str] = {}
+        delta_ms = max(1, int(minutes)) * 60_000
+        ordered = self.ordered_keys(day)
+        for key in ordered:
+            if key in self._finalized:
+                continue
+            world = self.markets[key].market
+            if world._day_state is None:
+                world.exogenous_drift_bps = (self._today_drift or {}).pop(key, 0)
+                started = world._begin_day(day)
+                if isinstance(started, tuple):
+                    closed[key] = started[1]
+                    self._finalized.add(key)
+                    self._publish(key, world)
+                    continue
+            close_ms = world._day_state["close_ms"]
+            base = max(world.clock.now_ms, world.calendar.open_ms(day))
+            target = min(close_ms, base + delta_ms)
+            digest = world.advance_to(target)
+            if digest is not None:
+                closed[key] = digest
+                self._finalized.add(key)
+                self._publish(key, world)
+        if closed and len(self._finalized) < len(ordered):
+            # 有市场已收盘时，其余市场也在本拍走到收盘，避免一天被拆成两拍
+            for key in ordered:
+                if key in self._finalized:
+                    continue
+                world = self.markets[key].market
+                if world._day_state is None:
+                    continue
+                digest = world.advance_to(world._day_state["close_ms"])
+                if digest is not None:
+                    closed[key] = digest
+                    self._finalized.add(key)
+                    self._publish(key, world)
+        finished = len(self._finalized) >= len(ordered) and bool(ordered)
+        if finished:
+            self._day = None
+            self._finalized = set()
+            self._today_drift = None
+            self._day_index += 1
+        return {"closed": closed, "day": day.isoformat(), "finished": finished}
+
     def run_day(self, day: date) -> dict[str, str]:
         digests: dict[str, str] = {}
         self.closed_today = []

@@ -34,6 +34,7 @@ from gfms.content.universe import (
 )
 from gfms.content.limitations import DISCLAIMER, LIMITATIONS
 from gfms.content.presets import PRESETS, apply as apply_preset
+from gfms.core.ledger import AccountType
 from gfms.core.store import Store
 from gfms.lab.snapshot import dumps, loads
 from gfms.lab.worldline import fork_line
@@ -930,6 +931,54 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         }
 
 
+
+    def tick(self, minutes: int = 15) -> dict[str, Any]:
+        """自动运行的节拍：把世界向前推进若干模拟分钟，跨日则结算并递增日期。"""
+        if self.cursor >= len(self.days):
+            return {"ok": True, "finished": True, "day": self.cursor}
+        day = self.days[self.cursor]
+        result = self.multi.tick(day, max(1, min(240, int(minutes))))
+        if result["finished"]:
+            self.cursor += 1
+            self.check_alerts()
+            if self.store is not None:
+                world = self.cn.worlds["AAA"]
+                self.store.save_snapshot(self.world_id, self.cursor, dumps(world), world.chain.head)
+        return {"ok": True, "finished": self.cursor >= len(self.days),
+                "closed_day": result["finished"], "day": self.cursor, "date": day.isoformat()}
+
+    def admin_capital(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """管理员给玩家加钱或扣钱：走专用调整账户的复式过账，并写入审计。"""
+        market_key = str(payload.get("market", "CN"))
+        if market_key not in self.markets:
+            market_key = "CN"
+        world = self.markets[market_key].worlds[MARKETS[market_key][0]]
+        amount = int(payload.get("amount", 0))
+        if amount == 0:
+            return {"ok": False, "message": "金额不能为零"}
+        if not hasattr(self, "_adjust_accounts"):
+            self._adjust_accounts: dict[str, int] = {}
+        account = self._adjust_accounts.get(market_key)
+        if account is None:
+            account = world.ledger.create_account(
+                "world:admin_adjust", AccountType.EQUITY, world.ruleset.currency,
+                "管理员调整", True,
+            )
+            self._adjust_accounts[market_key] = account
+        player = world.agent(PLAYER)
+        if amount < 0 and world.ledger.balance(player.cash_available) < -amount:
+            return {"ok": False, "message": "扣减超过玩家可用资金"}
+        world.ledger.post(
+            "admin_adjust",
+            [(account, -amount), (player.cash_available, amount)],
+            sim_ms=max(1, world.clock.now_ms),
+            cause="管理员调整玩家资金",
+            idempotency_key=f"admin:capital:{market_key}:{self.cursor}:{len(self.audit)}",
+        )
+        self._audit({"kind": "capital", "market": market_key, "amount": amount, "day": self.cursor})
+        return {"ok": True, "message": f"资金调整 {amount / 100:+.2f}，当前可用 {world.ledger.balance(player.cash_available) / 100:.2f}",
+                "cash": world.ledger.balance(player.cash_available)}
+
     def admin_policy(self, payload: dict[str, Any]) -> dict[str, Any]:
         """货币政策：只改政策利率，债券、黄金即时重定价，信贷/汇率/基本面按模型逐日传导。"""
         action = str(payload.get("action", "raise"))
@@ -1003,6 +1052,20 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             "breadth": len(prices),
         }
 
+
+    @staticmethod
+    def _industry_sensitivity(category: str, industry: str) -> int:
+        """同一事件对不同行业的冲击不同：能源冲击先打能源材料，需求冲击先打消费科技。"""
+        table = {
+            "supply": {"能源": 160, "材料": 135, "工业": 115, "公用事业": 105,
+                       "消费": 90, "科技": 85, "金融": 75, "医疗": 60},
+            "demand": {"消费": 150, "科技": 120, "工业": 110, "金融": 95,
+                       "医疗": 90, "材料": 80, "能源": 70, "公用事业": 60},
+            "policy": {"金融": 150, "科技": 120, "工业": 110, "消费": 90,
+                       "医疗": 80, "材料": 80, "能源": 90, "公用事业": 70},
+        }
+        return table.get(category, {}).get(industry, 100)
+
     def admin_inject(self, payload: dict[str, Any]) -> dict[str, Any]:
         key = self.key(str(payload.get("market", "CN")), str(payload.get("stock", "AAA")))
         if key is None:
@@ -1061,12 +1124,17 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                                                         {"halted": target.halted, "delisted": target.delisted})
                 if target_reasons and not forced:
                     continue
+            market_of_target = self.markets.get(target.ruleset.key)
+            industry = (market_of_target.industries.get(target.stock, "")
+                        if market_of_target is not None else "")
+            factor = self._industry_sensitivity(prototype.category if prototype else "", industry)
+            scaled = effect * factor // 100
             target.events.active.append(EventInstance(
                 event_id=instance.event_id + applied,
                 prototype_key=prototype_key,
                 day_index=self.cursor,
                 duration_days=days,
-                effect_bps=effect,
+                effect_bps=scaled,
                 remaining_days=days,
                 intervention=forced,
             ))
@@ -1745,6 +1813,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/convert": self.terminal.convert,
             "/api/bond": self.terminal.bond,
             "/api/step": lambda _payload: self.terminal.step(),
+            "/api/tick": lambda payload: self.terminal.tick(int(payload.get("minutes", 15))),
+            "/api/admin/capital": self.terminal.admin_capital,
         }
         handler = routes.get(self.path)
         if handler is None:
