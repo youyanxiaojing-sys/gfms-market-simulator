@@ -323,11 +323,20 @@
     align-items:center;justify-content:space-between;padding:0 12px;font-size:10.5px;
     color:#6f7f95;background:#080d15;border-top:1px solid #16233a}
   body{padding-bottom:24px}
+
+  .brand-box{display:inline-flex;flex-direction:column;justify-content:center;gap:1px;
+    min-width:118px;height:36px;padding:3px 10px;margin-right:6px;
+    border:1px solid rgba(255,179,0,.55);border-radius:4px;
+    background:linear-gradient(180deg,#1a1405,#0d0a03);
+    box-shadow:inset 0 0 10px rgba(255,179,0,.08)}
+  .brand-box b{font-size:14px;letter-spacing:.22em;color:#ffb300;line-height:1;font-weight:700}
+  .brand-box small{font-size:9px;letter-spacing:.08em;color:#b98600;line-height:1}
+  .tape{height:40px}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="tape" id="tape"><b class="brand">GFMS</b><span class="item muted">模拟交易实验室</span><span id="tape-data" style="display:contents"></span></div>
+  <div class="tape" id="tape"><span class="brand-box"><b>GFMS</b><small>模拟交易实验室</small></span><span id="tape-data" style="display:contents"></span></div>
 
   <header>
     <span class="tabs">
