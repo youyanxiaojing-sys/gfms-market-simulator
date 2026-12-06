@@ -907,6 +907,11 @@ function toggleAuto(force){
       try {
         const result = await consoleApi('/api/tick', {seconds: speed});
         if (result.busy) { if (autoTimer !== null) autoTimer = setTimeout(loop, 150); return; }
+        if (result.finished) {
+          toggleAuto(false);
+          document.getElementById('msg').textContent = '已经跑到数据末尾，自动运行已停止。';
+          return;
+        }
         ticks += 1;
         if (result.closed_day || result.finished || ticks % 10 === 0) {
           await refresh(false);
