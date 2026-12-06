@@ -1487,7 +1487,7 @@ function drawKline(bars, period){
   const span = Math.max(1, hi - lo);
   const y = v => priceBottom - (priceBottom - priceTop) * (v - lo) / span;
   const step = plotW / Math.max(1, bars.length);
-  const bodyW = Math.max(2, Math.min(20, step * 0.68));
+  const bodyW = Math.max(2, Math.min(24, step * 0.9));
   const xAt = i => padL + i * step + step / 2;
   const volMax = Math.max(1, ...bars.map(b => b.volume));
 
