@@ -85,6 +85,8 @@ class Ledger:
         self._next_account_id = 1
         self._next_txn_id = 1
         self._head = "0" * 64
+        # 过账时增量维护每个单元的合计，收盘自检不再全表重扫。
+        self._unit_totals: dict[str, int] = {}
 
     # ---------- 账户 ----------
 
@@ -109,6 +111,7 @@ class Ledger:
             allow_negative=bool(allow_negative),
         )
         self._balances[account_id] = 0
+        self._unit_totals[unit] = self._unit_totals.get(unit, 0)
         return account_id
 
     def account(self, account_id: int) -> Account:
@@ -207,6 +210,8 @@ class Ledger:
 
         for account_id in sorted(by_account):
             self._balances[account_id] += by_account[account_id]
+            unit = self._accounts[account_id].unit
+            self._unit_totals[unit] = self._unit_totals.get(unit, 0) + by_account[account_id]
         self._journal.append(txn)
         self._by_key[txn.idempotency_key] = txn
         self._head = txn.hash
@@ -249,16 +254,13 @@ class Ledger:
         return self._journal[txn_id - 1]
 
     def unit_totals(self) -> dict[str, int]:
-        totals: dict[str, int] = {}
-        for account_id in sorted(self._accounts):
-            unit = self._accounts[account_id].unit
-            totals[unit] = totals.get(unit, 0) + self._balances[account_id]
-        return totals
+        return dict(self._unit_totals)
 
     def assert_invariants(self) -> None:
         """A3：任意时刻每个记账单元借贷平衡，且余额非负规则成立。"""
-        for unit in sorted(self.unit_totals()):
-            total = self.unit_totals()[unit]
+        totals = self._unit_totals
+        for unit in sorted(totals):
+            total = totals[unit]
             if total != 0:
                 raise InvariantViolation("I3", "记账单元余额总和不平衡", unit=unit, total=total)
         for account_id in sorted(self._accounts):

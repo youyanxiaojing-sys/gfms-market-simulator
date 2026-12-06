@@ -480,7 +480,8 @@
   <option value="60">1 秒 = 1 分钟</option>
   <option value="300">1 秒 = 5 分钟</option>
   <option value="900" selected>1 秒 = 15 分钟</option>
-  <option value="3600">1 秒 = 1 小时（最快）</option>
+  <option value="3600">1 秒 = 1 小时</option>
+  <option value="86400">1 秒 = 1 天（最快）</option>
 </select>
 <button id="top-console" onclick="toggleConsole()">控制台</button>
 <button id="dock-toggle" onclick="document.getElementById('teaching-dock').classList.toggle('open')">教学</button>
@@ -553,7 +554,8 @@
         <option value="60">每秒 1 分钟</option>
         <option value="300">每秒 5 分钟</option>
         <option value="900" selected>每秒 15 分钟</option>
-        <option value="3600">每秒 1 小时（最快）</option>
+        <option value="3600">每秒 1 小时</option>
+        <option value="86400">每秒 1 天（最快）</option>
       </select>
       <span id="cm-auto-state" class="hint">已暂停</span>
     </div>
@@ -893,7 +895,7 @@ function syncSpeed(value){
 }
 try {
   const saved = Number(localStorage.getItem('gfms-speed') || 0);
-  if ([5, 60, 300, 900, 3600].includes(saved)) {
+  if ([5, 60, 300, 900, 3600, 86400].includes(saved)) {
     document.addEventListener('DOMContentLoaded', () => syncSpeed(String(saved)));
   }
 } catch (e) {}
@@ -920,7 +922,7 @@ function toggleAuto(force){
         }
         await refreshOverview();
       } catch (e) {}
-      if (autoTimer !== null) autoTimer = setTimeout(loop, 120);
+      if (autoTimer !== null) autoTimer = setTimeout(loop, speed >= 86400 ? 0 : 120);
     };
     autoTimer = setTimeout(loop, 0);
     document.getElementById('auto-toggle').textContent = '⏸ 暂停';
