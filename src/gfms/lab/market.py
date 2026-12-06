@@ -1381,6 +1381,9 @@ class MarketWorld:
             side = Side.BUY if int(gen.integers(0, 2)) == 0 else Side.SELL
 
         side = self._style_side(agent, gen, side, mid)
+        side, qty = self._fit_order(agent, side, qty, mid)
+        if qty < self.ruleset.lot_size:
+            return
         # 只有价值型锚在基本面上，其余形态锚在当前市价，避免把价格系统性地拉回基本面。
         anchor = agent.fundamental if agent.kind == "value" else mid
         spread_bps = int(gen.integers(3, 61))
@@ -1427,6 +1430,31 @@ class MarketWorld:
         if target is not base_side and int(gen.integers(0, 100)) < 8:
             return target
         return base_side
+
+
+    def _fit_order(self, agent: MarketAgent, side: Side, qty: int, mid: int):
+        """机构下单前的现实约束：现金、持仓、基本面偏离、新闻强弱。"""
+        lot = self.ruleset.lot_size
+        price = max(1, mid)
+        cash = self.ledger.balance(agent.cash_available)
+        held = self.ledger.balance(agent.sec_available)
+        gap = (agent.fundamental - price) * 10_000 // price
+        news = self.news_tone()
+        if side is Side.BUY:
+            affordable = (cash * 95 // 100) // price // lot * lot
+            qty = min(qty, affordable)
+            if gap > 50 or news > 0:
+                qty = qty * 11 // 10
+            elif gap < -50 or news < 0:
+                qty = qty * 8 // 10
+        else:
+            qty = min(qty, held)
+            if gap < -50 or news < 0:
+                qty = qty * 11 // 10
+            elif gap > 50 or news > 0:
+                qty = qty * 8 // 10
+        qty = qty // lot * lot
+        return side, max(0, qty)
 
     def _borrow_for(self, agent: MarketAgent, shortfall: int, price: int, qty: int, ts: int, key: str) -> bool:
         if not agent.loan:
