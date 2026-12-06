@@ -298,6 +298,16 @@
   #cm-proto{width:100%;background:#0b1421;color:#dbe7ff;border:1px solid #2a3b56;border-radius:4px;padding:4px}
   #cm-proto option{padding:3px 4px;background:#0b1421;color:#cfe0f5}
   #cm-proto option:checked{background:#1b3a5c;color:#fff}
+
+  #console-drawer .teaching-zone{background:#141026;border:1px dashed #4a3f77;border-left:3px solid #8b7bff}
+  #console-drawer .teaching-zone h4{color:#d6ccff}
+  #console-drawer .zone-badge{display:inline-block;font-size:9px;letter-spacing:.08em;color:#b9a8ff;
+    border:1px solid #4a3f77;border-radius:3px;padding:1px 5px;margin-right:6px;background:#1a1533}
+  #console-drawer .ctl-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  #console-drawer .ctl-row button{height:30px;min-width:68px;padding:0 10px;white-space:nowrap}
+  #console-drawer .ctl-row select:not(#cm-proto),#console-drawer .ctl-row input{height:30px;box-sizing:border-box}
+  #cm-proto{min-height:132px}
+  #cm-speed{flex:1 1 150px;min-width:130px}
 </style>
 </head>
 <body>
@@ -585,8 +595,8 @@
       <span class="muted" style="font-size:10.5px;margin-left:auto;margin-right:10px">从右侧滑出 · 点关闭收起</span>
       <button onclick="toggleConsole()">关闭</button></div>
 
-  <div class="drawer-section">
-    <h4>自动运行
+  <div class="drawer-section teaching-zone">
+    <h4><span class="zone-badge">教学实验区</span>自动运行
       <span class="tip" data-tip="点开始后，世界会自己往前走：每秒推进一小段模拟时间，价格、K 线、成交、新闻都会自动变化，你不用一直点。选速度可以调快慢；暂停后停在当前时刻。">?</span>
     </h4>
     <div class="ctl-row">
@@ -604,8 +614,8 @@
     </div>
   </div>
 
-  <div class="drawer-section">
-    <h4>玩家资金
+  <div class="drawer-section teaching-zone">
+    <h4><span class="zone-badge">教学实验区</span>玩家资金
       <span class="tip" data-tip="你就是市场里的一个参与者。这里可以直接给你的账户加钱或减钱，走的是管理员调整账户的复式过账，会写进审计；加完立刻能用来下单。">?</span>
     </h4>
     <div class="ctl-row">
@@ -616,8 +626,8 @@
     <div class="hint">金额单位是本币最小单位：100000000 = 1,000,000.00 元。</div>
   </div>
 
-  <div class="drawer-section">
-    <h4>时间
+  <div class="drawer-section teaching-zone">
+    <h4><span class="zone-badge">教学实验区</span>时间
       <span class="tip" data-tip="推进一天：让市场完整跑完一个交易日。暂停后行情停止变化，方便你观察；恢复后继续。临时停牌会拒绝所有委托，用来模拟突发事件。">?</span>
     </h4>
     <div class="ctl-row">
