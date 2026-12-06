@@ -317,15 +317,19 @@
     background:#1b2a40;color:#cfe0f5;font-weight:600;cursor:pointer;white-space:nowrap}
   #top-tools #auto-toggle{background:var(--accent);color:#101820;border-color:var(--accent);font-weight:700}
   @media(max-width:820px){#top-tools #auto-speed{display:none}#top-tools button{padding:0 9px}}
+
+  .brand{font-size:13px;letter-spacing:.18em;color:var(--accent);font-weight:700;margin-right:4px}
+  #statusbar{position:fixed;left:0;right:0;bottom:0;height:24px;z-index:44;display:flex;
+    align-items:center;justify-content:space-between;padding:0 12px;font-size:10.5px;
+    color:#6f7f95;background:#080d15;border-top:1px solid #16233a}
+  body{padding-bottom:24px}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="tape" id="tape"><span class="item muted">GFMS 模拟世界 · 行情由撮合生成</span></div>
+  <div class="tape" id="tape"><b class="brand">GFMS</b><span class="item muted">模拟交易实验室</span><span id="tape-data" style="display:contents"></span></div>
 
   <header>
-    <h1>GFMS <b>//</b> 交易终端</h1>
-    <span class="badge">模拟世界 · 非投资建议</span>
     <span class="tabs">
       <button id="tab-CN" class="active" onclick="switchMarket('CN')">A 股</button>
       <button id="tab-US" onclick="switchMarket('US')">美股</button>
@@ -586,6 +590,10 @@
       <div class="learn-card"><b>价格从哪来</b><p>价格像实时计票：消息改变每个人的判断，判断变成买单卖单，单子撮合才产生新价格。哪一环断了，价格就停在原地。</p></div>
     </div>
   </div>
+</div>
+<div id="statusbar">
+  <span>模拟世界 · 行情由撮合生成 · 非投资建议</span>
+  <span id="build-tag"></span>
 </div>
 <div id="tip-layer" role="tooltip"></div>
 <div id="admin-float">
@@ -1309,13 +1317,13 @@ async function refresh(light){
   const m = s.metrics || {};
   const chg = (m.change_bps || 0) / 100;
   $('price').innerHTML = `${fmt(s.last_price)} <span style="font-size:13px;color:${chg >= 0 ? 'var(--up)' : 'var(--down)'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>`;
-  const tape = $('tape');
+  const tape = $('tape-data');
   if (tape) {
     tape.innerHTML = `<span class="item">${s.market} · ${nameOf(s.stock)} ${s.stock}</span>`
       + `<span class="item ${chg >= 0 ? 'up' : 'down'}">${fmt(s.last_price)} ${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>`
       + `<span class="item">${s.date} · 第 ${s.day + 1} 个交易日</span>`
       + `<span class="item">涨跌停 ${(s.band ? (s.band.low/100).toFixed(2) + ' / ' + (s.band.high/100).toFixed(2) : '-')}</span>`
-      + `<span class="item">模拟世界 · 行情由撮合生成</span>` + `<span class="item" id="build-tag"></span>`;
+
   }
   const q = s.quote || {};
   window.LAST_QUOTE = q;
