@@ -1619,7 +1619,11 @@ function drawKline(bars, period){
     + refLine(quote.limit_low, '#19c37d', '');
   const legend = `<text x="${padL+2}" y="${priceTop+10}" fill="#f0b429" font-size="9.5">MA5</text>`
     + `<text x="${padL+34}" y="${priceTop+10}" fill="#46b3ff" font-size="9.5">MA10</text>`;
-  svg.innerHTML = grid.join('') + timeLabels.join('') + refs + volumes + candles + ma5 + ma10 + lastLine + legend
+  const zones = `<rect x="${padL}" y="${priceTop}" width="${plotW}" height="${priceBottom-priceTop}" fill="#0a111b"/>`
+    + `<rect x="${padL}" y="${volTop-6}" width="${plotW}" height="${volBottom-volTop+6}" fill="#0f1826"/>`
+    + `<line x1="${padL}" y1="${volTop-6}" x2="${padL+plotW}" y2="${volTop-6}" stroke="#2a3b56" stroke-width="1"/>`
+    + `<text x="${padL+4}" y="${volTop+2}" fill="#6f7f95" font-size="9.5">成交量</text>`;
+  svg.innerHTML = zones + grid.join('') + timeLabels.join('') + refs + volumes + candles + ma5 + ma10 + lastLine + legend
     + `<line id="kx-v" x1="0" y1="${priceTop}" x2="0" y2="${volBottom}" stroke="#8fb3e0" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`
     + `<line id="kx-h" x1="${padL}" y1="0" x2="${padL+plotW}" y2="0" stroke="#8fb3e0" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`
     + `<text id="kx-t" x="${padL+4}" y="${priceTop+12}" fill="#dbe7ff" font-size="10.5" opacity="0"></text>`;
