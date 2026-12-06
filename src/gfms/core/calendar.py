@@ -52,6 +52,8 @@ class TradingCalendar:
     sessions: tuple[SessionSpec, ...]
     holidays: frozenset[str] = frozenset()
     covered_years: frozenset[int] = frozenset()
+    # 只在明确开启时，对未收录年份按“周一至周五”推断；默认仍拒绝猜测。
+    infer_uncovered: bool = False
 
     @property
     def zone(self) -> ZoneInfo:
@@ -68,6 +70,8 @@ class TradingCalendar:
         return self.local_datetime(utc_ms).date()
 
     def ensure_covered(self, day: date) -> None:
+        if day.year not in self.covered_years and self.infer_uncovered:
+            return
         if day.year not in self.covered_years:
             raise CalendarRangeError(
                 f"交易日历未覆盖 {day.year} 年（{self.tz_name}），拒绝静默套用默认值"

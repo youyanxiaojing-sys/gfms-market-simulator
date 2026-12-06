@@ -120,6 +120,8 @@ INDUSTRY_PROTOTYPES = (
                    text_key="sector_crackdown", scope="industry"),
 )
 
+STYLES = ("momentum", "contrarian", "value", "herd", "noise", "panic", "confident")
+
 COMPANY_PROTOTYPES = (
     EventPrototype("factory_fire", "company", 2, 120,
                    duration_days=(5, 15), effect_bps=(-250, -80), conflicts=("plant",),
@@ -149,6 +151,7 @@ class MarketAgent:
     bond: int = 0
     gold: int = 0
     attention: int = 3
+    style: str = "noise"
 
 
 @dataclass(slots=True)
@@ -348,6 +351,7 @@ class MarketWorld:
                 bond=self.ledger.create_account(key, AccountType.ASSET, self._bond_unit, "债券持有"),
                 gold=self.ledger.create_account(key, AccountType.ASSET, self._gold_unit, "黄金持有"),
                 attention=2 + int(self.rng.ephemeral("genesis", "attention", key).integers(0, 4)),
+                style=STYLES[int(self.rng.ephemeral("genesis", "style", key).integers(0, len(STYLES)))],
                 loan=self.ledger.create_account(key, AccountType.LIABILITY, ruleset.currency, "保证金贷款", True)
                 if kind == "lev"
                 else 0,
@@ -420,6 +424,11 @@ class MarketWorld:
 
     def _begin_day(self, day: date):
         self._disclosed_today.clear()
+        for agent in self.agents():
+            if agent.kind == "mm":
+                continue
+            shift = self.rng.ephemeral("style-shift", agent.key, str(self._day_index // 15))
+            agent.style = STYLES[int(shift.integers(0, len(STYLES)))]
         self._unlock_pending(day)
         risk_gen = self.rng.ephemeral("world", "risk", day.isoformat())
         # 方向性恐慌只保留很小的分量，否则会在上涨日抵消波动反馈，
@@ -798,6 +807,7 @@ class MarketWorld:
             fundamental=FUNDAMENTAL_INITIAL, initial_shares=shares_each,
             bond=self.ledger.create_account(key, AccountType.ASSET, self._bond_unit, "散户债券"),
             gold=self.ledger.create_account(key, AccountType.ASSET, self._gold_unit, "散户黄金"),
+            style=STYLES[int(self.rng.ephemeral("genesis", "style", key).integers(0, len(STYLES)))],
         )
         self._agents[key] = agent
         self._post("genesis:crowd:cash",
@@ -842,8 +852,21 @@ class MarketWorld:
                     self._exclude_from_auto = frozenset(set(self._exclude_from_auto) | {key})
             start, end = windows[int(gen.integers(0, len(windows)))]
             when = start + int(gen.integers(0, max(1, end - start)))
-            # 散户整体偏反向：昨天跌了更容易买；新闻情绪会额外推动买或卖
-            tilt = max(-15, min(15, -self._last_return_bps // 30))
+            # 散户不是同一个人：每天由多数人切换成追涨、抄底、跟风或看新闻。
+            mood = ("contrarian", "momentum", "herd", "news", "panic", "confident")[
+                int(gen.integers(0, 6))]
+            if mood == "panic":
+                tilt = -12 if self._last_return_bps < -40 else 6
+            elif mood == "confident":
+                tilt = 10 if self._last_return_bps < 0 else 5
+            elif mood == "momentum":
+                tilt = max(-15, min(15, self._last_return_bps // 20))
+            elif mood == "herd":
+                tilt = max(-15, min(15, self.herding_bps() // 25))
+            elif mood == "news":
+                tilt = max(-15, min(15, self.news_tone() // 2))
+            else:
+                tilt = max(-15, min(15, -self._last_return_bps // 30))
             tone = self.news_tone() + max(-10, min(10, self.herding_bps() // 20))
             side = "buy" if int(gen.integers(0, 100)) < 50 + tilt + tone else "sell"
             qty = self.ruleset.lot_size * int(gen.integers(1, 4))
@@ -1315,6 +1338,7 @@ class MarketWorld:
         else:
             side = Side.BUY if int(gen.integers(0, 2)) == 0 else Side.SELL
 
+        side = self._style_side(agent, gen, side, mid)
         # 只有价值型锚在基本面上，其余形态锚在当前市价，避免把价格系统性地拉回基本面。
         anchor = agent.fundamental if agent.kind == "value" else mid
         spread_bps = int(gen.integers(3, 61))
@@ -1339,6 +1363,28 @@ class MarketWorld:
             ts=ts,
             previous_close=mid,
         )
+
+    def _style_side(self, agent: MarketAgent, gen, base_side: Side, mid: int) -> Side:
+        """行为风格：同一批人里有人追涨、有人抄底、有人跟风，按概率覆盖原方向。"""
+        style = agent.style
+        target = base_side
+        if style == "momentum":
+            target = Side.BUY if self._last_return_bps > 0 else Side.SELL
+        elif style == "contrarian":
+            target = Side.SELL if self._last_return_bps > 0 else Side.BUY
+        elif style == "value":
+            target = Side.BUY if agent.fundamental >= mid else Side.SELL
+        elif style == "herd":
+            herd = self.herding_bps()
+            if herd != 0:
+                target = Side.BUY if herd > 0 else Side.SELL
+        elif style == "panic":
+            target = Side.SELL if self._last_return_bps < -60 else Side.BUY
+        elif style == "confident":
+            target = Side.BUY if self._last_return_bps < 60 else Side.SELL
+        if target is not base_side and int(gen.integers(0, 100)) < 8:
+            return target
+        return base_side
 
     def _borrow_for(self, agent: MarketAgent, shortfall: int, price: int, qty: int, ts: int, key: str) -> bool:
         if not agent.loan:

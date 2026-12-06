@@ -71,6 +71,7 @@ class Terminal:
             calendar = TradingCalendar(
                 meta["timezone"], ruleset.sessions,
                 HOLIDAYS_2026[meta["holidays"]], frozenset({2026}),
+                infer_uncovered=True,
             )
             self.markets[market_key] = StockMarket(
                 seed + offset * 100,
@@ -1087,7 +1088,13 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         finally:
             self._tick_lock.release()
 
+    def _extend_days(self, ahead: int = 30) -> None:
+        """跑到数据末尾后按日历继续往后生成交易日，让世界可以一直走。"""
+        while len(self.days) < self.cursor + ahead:
+            self.days.append(self.cn.worlds["AAA"].calendar.next_trading_day(self.days[-1]))
+
     def _tick_locked(self, minutes: int = 15, seconds: float | None = None) -> dict[str, Any]:
+        self._extend_days()
         if self.cursor >= len(self.days):
             return {"ok": True, "finished": True, "day": self.cursor}
         day = self.days[self.cursor]
