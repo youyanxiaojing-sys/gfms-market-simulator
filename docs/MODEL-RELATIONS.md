@@ -32,7 +32,7 @@
 | 行业冲击 → 相关行业 | 默认产业网络：能源→材料 60%/1 日，材料→工业 50%/1 日，工业→消费 30%/2 日，金融→工业 40%/1 日，科技→消费 35%/1 日（`lab/stockmarket.py`） | 1–2 日 | `tests/test_industry_network.py` |
 | 新闻倾向 → 散户买卖概率 | 最近五条披露的平均效果 `//20`，叠加到买卖概率（`lab/market.py:news_tone`） | 当日 | `test_news_tone_shifts_crowd_side_bias` |
 | 性格切换 → 下单方向 | 每个代理每 15 个交易日重抽性格：追涨、抄底、价值、跟风、恐慌、自信、随机；只有 8% 概率覆盖原方向，避免把趋势放大成单边 | 15 日 | `tests/test_feedback.py` |
-| 散户情绪 → 买卖倾向 | 每天在抄底、追涨、跟风、看新闻、恐慌、自信之间切换，叠加新闻情绪 | 当日 | `tests/test_crowd.py` |
+| 散户决策 → 买卖 | 每人按自己的性格、现金、持仓占比、新闻与跟风信号打分；仓位过重减少追买，没钱或没券时自动换边或不下单 | 当日 | `tests/test_crowd.py` |
 | 日历推断 → 可无限推进 | 2027 起按周一至周五推断交易日（未含法定假日），跑到末尾自动续日不再终止 | 日 | `tests/test_calendar.py`、`tests/test_server.py` |
 | 昨日涨跌 → 散户方向 | 反向偏置 `-昨日收益/30`，夹在 ±15 | 次日 | 同上（实现处 `_schedule_crowd`） |
 | 近五日方向 → 羊群 | 涨跌天数差 ×100 / 天数，进入散户方向概率 | 日 | `test_herding_signal_follows_recent_direction` |

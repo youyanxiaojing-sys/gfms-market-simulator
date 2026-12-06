@@ -829,6 +829,60 @@ class MarketWorld:
         average = sum(recent) // len(recent)
         return max(-15, min(15, average // 20))
 
+
+    def _crowd_decision(self, agent: MarketAgent, gen, mid: int):
+        """单个散户的决策：风格 + 持仓 + 现金 + 新闻，给不出合理单子就不下单。"""
+        lot = self.ruleset.lot_size
+        cash = self.ledger.balance(agent.cash_available)
+        held = (self.ledger.balance(agent.sec_available)
+                + self.ledger.balance(agent.sec_pending))
+        price = max(1, mid)
+        style = agent.style
+        ret = self._last_return_bps
+        news = self.news_tone()
+        herd = self.herding_bps()
+        score = 0
+        if style == "momentum":
+            score = ret // 20
+        elif style == "contrarian":
+            score = -ret // 20
+        elif style == "value":
+            score = (agent.fundamental - price) * 10_000 // price // 12
+        elif style == "herd":
+            score = herd // 12
+        elif style == "panic":
+            score = -60 if ret < -40 or self.risk > 120 else 10
+        elif style == "confident":
+            score = 30 if ret < 0 else 10
+        else:
+            score = int(gen.integers(-20, 21))
+        score += news * 2 + herd // 15
+        if abs(score) < 8 and int(gen.integers(0, 100)) < 60:
+            return None
+        side = "buy" if score >= 0 else "sell"
+        wealth = cash + held * price
+        lots = 1 + min(4, abs(score) // 25)
+        if side == "buy":
+            budget = max(0, cash * 25 // 100)
+            affordable = budget // price // lot
+            lots = min(lots, affordable)
+            if held * price * 2 > wealth:  # 仓位已经很重，减少追买
+                lots = max(0, lots // 2)
+            if lots < 1:
+                side = "sell" if held >= lot else None
+                if side is None:
+                    return None
+        if side == "sell":
+            if held < lot:
+                side = "buy" if cash >= price * lot else None
+                if side is None:
+                    return None
+            else:
+                lots = min(lots, held // lot)
+                if lots < 1:
+                    return None
+        return side, lot * max(1, lots)
+
     def _schedule_crowd(self, day: date, windows: list[tuple[int, int]]) -> None:
         """按泊松到达抽取当天被激活的散户，未激活的个体完全不计算。"""
         if not self.crowd_size or not self._crowd_keys:
@@ -839,6 +893,7 @@ class MarketWorld:
                 * min(300, max(60, vol_ratio)) // 10_000_000)
         activated = int(gen.poisson(max(0.0, float(mean))))
         activated = min(activated, self.crowd_size)
+        mid = self.book.last_price() or FUNDAMENTAL_INITIAL
         for index in range(activated):
             individual = int(gen.integers(0, min(self.crowd_account_cap, self.crowd_size)))
             key = f"crowd:{individual:03d}"
@@ -852,24 +907,11 @@ class MarketWorld:
                     self._exclude_from_auto = frozenset(set(self._exclude_from_auto) | {key})
             start, end = windows[int(gen.integers(0, len(windows)))]
             when = start + int(gen.integers(0, max(1, end - start)))
-            # 散户不是同一个人：每天由多数人切换成追涨、抄底、跟风或看新闻。
-            mood = ("contrarian", "momentum", "herd", "news", "panic", "confident")[
-                int(gen.integers(0, 6))]
-            if mood == "panic":
-                tilt = -12 if self._last_return_bps < -40 else 6
-            elif mood == "confident":
-                tilt = 10 if self._last_return_bps < 0 else 5
-            elif mood == "momentum":
-                tilt = max(-15, min(15, self._last_return_bps // 20))
-            elif mood == "herd":
-                tilt = max(-15, min(15, self.herding_bps() // 25))
-            elif mood == "news":
-                tilt = max(-15, min(15, self.news_tone() // 2))
-            else:
-                tilt = max(-15, min(15, -self._last_return_bps // 30))
-            tone = self.news_tone() + max(-10, min(10, self.herding_bps() // 20))
-            side = "buy" if int(gen.integers(0, 100)) < 50 + tilt + tone else "sell"
-            qty = self.ruleset.lot_size * int(gen.integers(1, 4))
+            # 每个散户按自己的性格、持仓、现金和新闻做决定，不是全体一个随机方向。
+            decision = self._crowd_decision(self._agents[key], gen, mid)
+            if decision is None:
+                continue
+            side, qty = decision
 
             offset = int(gen.integers(-6, 7)) * self.ruleset.tick_size
             self.scheduler.schedule(
