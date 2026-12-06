@@ -1702,6 +1702,23 @@ function tickClock(){
 }
 requestAnimationFrame(tickClock);
 
+
+let buildId = null;
+async function checkBuild(){
+  try {
+    const d = await (await fetch('/api/version', {cache:'no-store'})).json();
+    const now = d.version + ':' + d.started_at;
+    if (buildId === null) { buildId = now; return; }
+    if (now !== buildId) {
+      buildId = now;
+      const msg = document.getElementById('msg');
+      if (msg) msg.textContent = '检测到服务已更新，正在自动刷新页面……';
+      setTimeout(() => location.replace(location.pathname + '?v=' + Date.now()), 1200);
+    }
+  } catch (e) {}
+}
+setInterval(checkBuild, 4000);
+checkBuild();
 </script>
 </body>
 </html>

@@ -6,8 +6,10 @@ I8 单写者：所有世界状态修改都发生在服务线程里，HTTP 请求
 from __future__ import annotations
 
 import hashlib
+import hashlib
 import json
 import threading
+import time
 import time
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,6 +55,21 @@ from gfms.lab.classroom import buy_and_hold, luck_percentile, momentum, run_clas
 from gfms.server.auth import ADMIN_ROLES, TEACHER_ROLES, Role, UserStore
 
 PLAYER = "agent:000"
+_APP_START = int(time.time() * 1000)
+
+
+def _build_id() -> str:
+    digest = hashlib.sha1()
+    here = Path(__file__)
+    digest.update(here.read_bytes())
+    page = here.with_name("static") / "index.html"
+    if page.exists():
+        digest.update(page.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+APP_VERSION = _build_id()
+
 DEFAULT_PORT = 8765
 MARKETS = UNIVERSE_MARKETS
 STOCK_OPTIONS = "".join(
@@ -1949,6 +1966,9 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(parsed.query)
             self._json(self.terminal.company_detail(query.get("market", ["CN"])[0],
                                                     query.get("stock", ["AAA"])[0]))
+            return
+        if parsed.path == "/api/version":
+            self._json({"ok": True, "version": APP_VERSION, "started_at": _APP_START})
             return
         if parsed.path == "/api/model":
             self._json(self.terminal.model_relations())
