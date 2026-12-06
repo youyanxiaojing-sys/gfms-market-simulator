@@ -730,9 +730,15 @@
           <option value="heavy">严重</option><option value="extreme">极端</option>
         </select>
       </label>
-      <label class="ctl-label">范围：<select id="cm-scope2"><option value="stock">当前股票</option><option value="market">本市场全部股票</option><option value="all">所有市场</option></select>
-      <label class="ctl-label">持续天数：<input id="cm-days" type="number" value="3" min="1" title="持续天数" style="flex:0 0 60px"></label>
-      <button onclick="consoleInject()">注入</button>
+      <label class="ctl-label">范围：<select id="cm-scope2">
+        <option value="stock">当前股票</option>
+        <option value="market">本市场全部股票</option>
+        <option value="all">所有市场</option>
+      </select></label>
+      <label class="ctl-label">持续天数：<input id="cm-days" type="number" value="3" min="1" title="持续天数" style="flex:0 0 70px"></label>
+    </div>
+    <div class="ctl-row" style="margin-top:8px">
+      <button onclick="consoleInject()" style="flex:1 1 100%;height:32px;background:#ffb300;color:#101820;border-color:#ffb300;font-weight:700">注入所选事件</button>
     </div>
     <div class="hint">危机类事件会沿关系网络外溢，恢复需要更久；幅度越重，基本面与价格跌得越多。注入后会自动推进一天，方便你马上看到盘面反应。</div>
   </div>
