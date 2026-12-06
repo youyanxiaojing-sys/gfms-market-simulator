@@ -1040,12 +1040,14 @@ function toggleAuto(force){
     };
     autoTimer = setTimeout(loop, 0);
     window.AUTO_RUNNING = true;
+    try { localStorage.setItem('gfms-auto', '1'); } catch (e) {}
     document.getElementById('auto-toggle').textContent = '⏸ 暂停';
     const state = document.getElementById('cm-auto-state'); if (state) state.textContent = '运行中';
     period = 'minute'; const sel = document.getElementById('period'); if (sel) sel.value = 'minute';
   } else if (!want && autoTimer !== null) {
     clearTimeout(autoTimer); autoTimer = null;
     window.AUTO_RUNNING = false;
+    try { localStorage.setItem('gfms-auto', '0'); } catch (e) {}
     refresh(true);
     document.getElementById('auto-toggle').textContent = '▶ 开始';
     const state = document.getElementById('cm-auto-state'); if (state) state.textContent = '已暂停';
@@ -1889,6 +1891,14 @@ function renderEventList(){
   box.dataset.ready = '1';
 }
 document.addEventListener('DOMContentLoaded', renderEventList);
+
+document.addEventListener('DOMContentLoaded', () => {
+  try {
+    if (localStorage.getItem('gfms-auto') === '1') {
+      setTimeout(() => { if (autoTimer === null) toggleAuto(true); }, 800);
+    }
+  } catch (e) {}
+});
 </script>
 </body>
 </html>
