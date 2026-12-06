@@ -1402,7 +1402,8 @@ async function runSummary(){
 }
 async function runReview(){
   const r = await (await fetch(`/api/review?market=${market}&stock=${stock}`)).json();
-  $('msg').textContent = r.ok ? (r.flags || []).join('；') : (r.message || '复盘失败');
+  const flags = (r.flags || []).join('；');
+  $('msg').textContent = r.ok ? (flags || r.note || '这一局还没有交易记录。') : (r.message || '复盘失败');
 }
 async function watch(action){ await post('/api/watchlist', {action, market, stock}); }
 async function setAlert(){

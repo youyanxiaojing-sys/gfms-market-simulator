@@ -234,6 +234,7 @@ class MarketWorld:
         for prototype in prototypes:
             self.events.register(prototype)
         self.news: list[Disclosure] = []
+        self._disclosed_today: set[str] = set()
         self.causal_log: list[dict] = []
         self.event_history: list[dict] = []
         self.rumor_sentiment_bps = 0
@@ -418,6 +419,7 @@ class MarketWorld:
         return digests
 
     def _begin_day(self, day: date):
+        self._disclosed_today.clear()
         self._unlock_pending(day)
         risk_gen = self.rng.ephemeral("world", "risk", day.isoformat())
         # 方向性恐慌只保留很小的分量，否则会在上涨日抵消波动反馈，
@@ -511,7 +513,11 @@ class MarketWorld:
             self.graph.propagate("event", instance.effect_bps, self._day_index)
             prototype = self.events.prototypes[instance.prototype_key]
             lag = 1 if prototype.level >= 3 else 0
-            self.news.append(disclose(prototype, instance, default_source(prototype), self._day_index + lag))
+            # 同一原型一天只披露一次，避免同类微事件刷屏成复读机。
+            if instance.prototype_key not in self._disclosed_today:
+                self._disclosed_today.add(instance.prototype_key)
+                self.news.append(disclose(prototype, instance, default_source(prototype),
+                                          self._day_index + lag))
         drift_bps = self.events.daily_drift_bps()
         if drift_bps:
             self.causal_log.append({

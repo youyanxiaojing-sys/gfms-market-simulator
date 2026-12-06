@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from gfms.core import ruleset as rs
 from gfms.core.bars import aggregate, daily_bars
 from gfms.core.calendar import TradingCalendar
-from gfms.core.matching import Accepted, Cancelled, Rejected, Side, Trade
+from gfms.core.matching import Accepted, Cancelled, RejectReason, Rejected, Side, Trade
 from gfms.core.events import EventInstance
 from gfms.core.eventstats import frequency
 from gfms.core.explain import explain_trade
@@ -676,7 +676,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
 
     def _audit(self, entry: dict[str, Any]) -> None:
         """审计条目带哈希链，且管理员操作一并写入输入日志。"""
-        previous = self.audit[-1]["hash"] if self.audit else "0" * 64
+        previous = (self.audit[-1].get("hash") or "0" * 64) if self.audit else "0" * 64
         body = json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256((previous + body).encode("utf-8")).hexdigest()
         record = dict(entry)
@@ -734,7 +734,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             suspended = action == "halt"
             for link in self.multi.markets.values():
                 link.market.halted = suspended
-            self.audit.append({"kind": "halt", "suspended": suspended, "day": self.cursor})
+            self._audit({"kind": "halt", "suspended": suspended, "day": self.cursor})
             return {"ok": True, "message": "已临时停牌" if suspended else "已恢复交易"}
         elif action == "jump":
             # 向前跳转等于以最高速度推进，中间每一天都完整模拟，不许跳天。
@@ -1395,7 +1395,17 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         if order_type == "stop" and any(isinstance(e, Accepted) for e in events):
             return {"ok": True, "message": "止损单已挂上，价格触及后自动转市价卖出"}
         if any(isinstance(e, Rejected) for e in events):
-            return {"ok": False, "message": "订单被拒绝：检查整手、报价单位与涨跌幅限制"}
+            reason = next(e.reason for e in events if isinstance(e, Rejected))
+            reasons = {
+                RejectReason.INSUFFICIENT_LIQUIDITY: ("无法全部成交，委托已按规则撤销（盘口流动性不足）"
+                                                      if order_type in ("fok", "ioc")
+                                                      else "盘口流动性不足，本次未能成交"),
+                RejectReason.DUPLICATE_CLIENT_ID: "重复的委托编号，已拒绝",
+                RejectReason.CIRCUIT_BREAKER: "触发熔断，暂停撮合",
+                RejectReason.NOT_MARKETABLE: "价格不在可成交范围，委托未成交",
+                RejectReason.INVALID: "委托参数不合法：检查整手、报价单位与涨跌幅限制",
+            }
+            return {"ok": False, "message": reasons.get(reason, "订单被拒绝")}
         filled = sum(e.qty for e in events if isinstance(e, Trade))
         hints = self._risk_hints(world, side, qty, price)
         message = f"已受理{'，成交 %d 股' % filled if filled else ''}"
