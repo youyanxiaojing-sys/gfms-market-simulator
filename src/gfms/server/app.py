@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from datetime import date
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -62,6 +63,7 @@ STOCK_OPTIONS = "".join(
 class Terminal:
     def __init__(self, seed: int = 20_261_202, days: int = 120, store: Store | None = None,
                  crowd_size: int = 2_000) -> None:
+        self._tick_lock = threading.Lock()
         self.markets: dict[str, StockMarket] = {}
         for offset, (market_key, stocks) in enumerate(MARKETS.items()):
             meta = MARKET_META[market_key]
@@ -1078,6 +1080,14 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
 
     def tick(self, minutes: int = 15, seconds: float | None = None) -> dict[str, Any]:
         """自动运行的节拍：按分钟或秒推进，跨日则结算并递增日期。"""
+        if not self._tick_lock.acquire(blocking=False):
+            return {"ok": True, "busy": True, "day": self.cursor}
+        try:
+            return self._tick_locked(minutes, seconds)
+        finally:
+            self._tick_lock.release()
+
+    def _tick_locked(self, minutes: int = 15, seconds: float | None = None) -> dict[str, Any]:
         if self.cursor >= len(self.days):
             return {"ok": True, "finished": True, "day": self.cursor}
         day = self.days[self.cursor]
@@ -2040,7 +2050,10 @@ def create_server(port: int = DEFAULT_PORT, seed: int = 20_261_202, db: str | No
     terminal = Terminal(seed=seed, store=store, crowd_size=crowd_size)
     terminal.auth_enabled = bool(auth)
     handler = type("BoundHandler", (Handler,), {"terminal": terminal, "page": page})
-    return HTTPServer(("127.0.0.1", port), handler)
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    server.request_queue_size = 64
+    server.daemon_threads = True
+    return server
 
 
 def main() -> None:
