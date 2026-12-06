@@ -897,10 +897,10 @@ try {
 function toggleAuto(force){
   const want = (force === true) ? true : (force === false ? false : autoTimer === null);
   if (want && autoTimer === null) {
-    const speed = Number((document.getElementById('auto-speed') || document.getElementById('cm-speed') || {}).value || 900);
     let ticks = 0;
     autoTimer = setInterval(async () => {
       try {
+        const speed = Number((document.getElementById('auto-speed') || document.getElementById('cm-speed') || {}).value || 900);
         const result = await consoleApi('/api/tick', {seconds: speed});
         ticks += 1;
         if (result.closed_day || result.finished || ticks % 10 === 0) {
