@@ -1277,7 +1277,7 @@ function drawLine(id, values, color){
   svg.innerHTML = `<polyline fill="none" stroke="${color}" stroke-width="2" points="` +
     values.map((v, i) => `${pad + (w - 2 * pad) * i / Math.max(1, values.length - 1)},${h - pad - (h - 2 * pad) * (v - lo) / span}`).join(' ') + `"/>`;
 }
-function drawKline(bars){
+function drawKline(bars, period){
   const svg = document.getElementById('kline');
   if(!bars.length){
     const why = period === 'day'
@@ -1407,7 +1407,9 @@ async function explainTrade(id){
     causalDates = new Set(d.causal.map(item => item.date));
     refresh();
   }
-  $('msg').textContent = d.ok ? (d.chain || []).join(' ｜ ') : (d.message || '无法解释');
+  $('msg').textContent = d.ok
+    ? (d.chain || []).join(' ｜ ') + '（图上的浅色竖条是这笔成交相关的传导日期，点下一次「看原因」会换成新的标记。）'
+    : (d.message || '无法解释');
 }
 async function revealTruth(){
   const r = await (await fetch(`/api/reveal?market=${market}&stock=${stock}`)).json();
