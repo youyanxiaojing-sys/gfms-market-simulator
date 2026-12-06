@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import threading
 from pathlib import Path
 
 SCHEMA = """
@@ -43,17 +44,28 @@ CREATE TABLE IF NOT EXISTS input_log (
 """
 
 
+def _locked(method):
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    wrapper.__name__ = method.__name__
+    return wrapper
+
+
 class Store:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
-        self._conn = sqlite3.connect(self.path)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
         self._conn.commit()
 
+    @_locked
     def close(self) -> None:
         self._conn.close()
 
+    @_locked
     def create_world(self, world_id: int, seed: int, ruleset: str, created_at: str) -> None:
         self._conn.execute(
             "INSERT OR IGNORE INTO worlds (id, seed, ruleset, created_at, day, digest_head) VALUES (?, ?, ?, ?, 0, ?)",
@@ -61,6 +73,7 @@ class Store:
         )
         self._conn.commit()
 
+    @_locked
     def save_snapshot(self, world_id: int, day: int, payload: bytes, digest_head: str) -> str:
         sha = hashlib.sha256(payload).hexdigest()
         self._conn.execute(
@@ -74,6 +87,7 @@ class Store:
         self._conn.commit()
         return sha
 
+    @_locked
     def load_snapshot(self, world_id: int, day: int | None = None) -> tuple[int, bytes, str]:
         if day is None:
             row = self._conn.execute(
@@ -89,6 +103,7 @@ class Store:
             raise KeyError(f"世界 {world_id} 没有可用快照")
         return int(row[0]), bytes(row[1]), str(row[2])
 
+    @_locked
     def register_fork(self, child_id: int, parent_id: int, fork_day: int, created_at: str) -> None:
         self._conn.execute(
             "INSERT OR REPLACE INTO forks (child_id, parent_id, fork_day, created_at) VALUES (?, ?, ?, ?)",
@@ -96,6 +111,7 @@ class Store:
         )
         self._conn.commit()
 
+    @_locked
     def forks(self, parent_id: int) -> list[tuple[int, int]]:
         return [
             (int(child), int(day))
@@ -105,6 +121,7 @@ class Store:
             )
         ]
 
+    @_locked
     def append_command(self, world_id: int, sim_ms: int, command: str, payload: str) -> int:
         row = self._conn.execute(
             "SELECT COALESCE(MAX(seq), 0) FROM input_log WHERE world_id = ?",
@@ -118,6 +135,7 @@ class Store:
         self._conn.commit()
         return seq
 
+    @_locked
     def commands(self, world_id: int) -> list[tuple[int, int, str, str]]:
         return [
             (int(seq), int(sim), str(cmd), str(payload))
@@ -127,6 +145,7 @@ class Store:
             )
         ]
 
+    @_locked
     def world_row(self, world_id: int) -> tuple[int, str, int, str]:
         row = self._conn.execute(
             "SELECT seed, ruleset, day, digest_head FROM worlds WHERE id = ?", (world_id,)
