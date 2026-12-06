@@ -633,16 +633,29 @@
       <span class="tip" data-tip="选一个事件原型，再选轻重。冲击幅度由原型自己的历史区间推导，越重砸得越狠；作用范围选“全市场”或“所有市场”，同类事件会一次性砸向所有股票，盘面同步下跌。">?</span>
     </h4>
     <div class="ctl-row">
-      <select id="cm-proto">
-        <option value="supply_shock">供给冲击（成本上升）</option>
-        <option value="demand_slump">需求走弱（订单减少）</option>
-        <option value="policy_tightening">政策收紧</option>
-        <option value="energy_spike">能源价格飙升</option>
-        <option value="port_closure">港口停运</option>
-        <option value="sector_boom">行业景气回暖</option>
-        <option value="factory_fire">厂区事故</option>
-        <option value="credit_downgrade">信用评级下调</option>
-        <option value="global_financial_crisis">全球金融危机</option>
+      <select id="cm-proto" multiple size="7">
+        <option value="supply_shock">供给冲击（成本上升：能源、材料、工业先挨打）</option>
+        <option value="demand_slump">需求走弱（订单减少：消费、科技、工业承压）</option>
+        <option value="energy_spike">能源价格飙升（运输与制造成本上行，利好能源）</option>
+        <option value="port_closure">港口停运（物流中断：出口与制造交付延迟）</option>
+        <option value="policy_tightening">政策收紧（融资变难：地产、金融、高杠杆企业承压）</option>
+        <option value="regulatory_probe">监管调查（合规成本上升：平台、医疗、金融）</option>
+        <option value="tech_breakthrough">技术突破（成本曲线下移：科技、制造受益）</option>
+        <option value="demand_boom">需求回暖（订单增加：消费、工业、科技受益）</option>
+        <option value="export_boom">出口订单集中（制造、港口、物流受益）</option>
+        <option value="commodity_crash">大宗商品暴跌（下游成本缓解：制造、消费受益）</option>
+        <option value="sector_boom">行业景气回暖（板块普涨）</option>
+        <option value="sector_crackdown">行业集中整治（合规成本抬升，板块普跌）</option>
+        <option value="labor_strike">工厂停工（产能下降：制造、供应链承压）</option>
+        <option value="regional_flood">区域性洪涝（交通与生产受阻，恢复需数日）</option>
+        <option value="grid_outage">局部电网故障（生产短暂停摆）</option>
+        <option value="factory_fire">厂区火灾（产能受限，交付延迟）</option>
+        <option value="product_recall">产品召回（收入与声誉受损）</option>
+        <option value="plant_expansion">新产线投产（产能与订单承接提升）</option>
+        <option value="subsidy_program">产业补贴落地（需求与投资受益）</option>
+        <option value="currency_stress">本币承压（外债与进口成本上升）</option>
+        <option value="lawsuit">重大诉讼（赔付与声誉风险）</option>
+        <option value="merger_talks">并购洽谈（消息驱动，波动放大）</option>
       </select>
     </div>
     <div class="ctl-row" style="margin-top:6px">
@@ -724,7 +737,7 @@ const INFO = {
   adjust:'复权：公司拆股或分红后，股价会出现“断层”，不是真的涨跌。不复权保留原始价格；前复权把历史价格按最新股本折算，看长期收益更准；后复权保持历史价不动、把之后的价格放大，看当时买入的累计回报更准。',
   period:'周期：一根 K 线代表多长时间。1 秒/5 秒看实时撮合，分钟线看盘中节奏，日线看趋势，月线季线年线看长期结构，自成立以来看全部历史。',
   'cm-speed':'自动运行速度：每秒推进多少模拟分钟。慢了看得清每笔变化，快了能快速经历一整天。',
-  'cm-proto':'事件原型：每种事件有自己的影响范围、持续时间和幅度区间。供给冲击压成本，需求走弱压订单，政策收紧压估值。',
+  'cm-proto':'事件原型，可按住 Ctrl 多选。括号里写了它主要打哪些行业。多种事件会一起注入，再统一推进一天。',
   'cm-sev':'轻重档：在原型自身的幅度区间里取一档。轻约取四分之一，中约一半，重约八成半，极端取满。越重，价格和基本面跌得越多。',
   'cm-scope2':'作用范围：只影响当前股票、整只市场的全部股票，或所有市场。危机类选“所有市场”会同步砸盘。',
   'cm-days':'持续天数：事件影响延续多少个交易日，结束后按恢复曲线慢慢消退。',
@@ -1076,18 +1089,24 @@ async function consolePolicy(action, bps){
   refresh(false); refreshOverview();
 }
 async function consoleInject(){
-  const d = await consoleApi('/api/admin/inject', {
-    market, stock,
-    prototype: document.getElementById('cm-proto').value,
-    severity: document.getElementById('cm-sev').value,
-    scope: document.getElementById('cm-scope2').value,
-    days: Number(document.getElementById('cm-days').value) || 3,
-  });
-  if (d.ok) {
+  const picked = [...document.getElementById('cm-proto').selectedOptions].map(o => o.value);
+  if (!picked.length) { await consoleMessage('先选至少一个事件，按住 Ctrl 可以多选。'); return; }
+  const messages = [];
+  let failures = 0;
+  for (const prototype of picked) {
+    const d = await consoleApi('/api/admin/inject', {
+      market, stock, prototype,
+      severity: document.getElementById('cm-sev').value,
+      scope: document.getElementById('cm-scope2').value,
+      days: Number(document.getElementById('cm-days').value) || 3,
+    });
+    if (d.ok) messages.push(d.message); else { failures += 1; messages.push(d.message || '注入失败'); }
+  }
+  if (picked.length && failures < picked.length) {
     await consoleApi('/api/step', {});
-    await consoleMessage((d.message || '') + '；已自动推进一天，盘面即刻反映冲击。');
+    await consoleMessage(messages.join('；') + '；已统一推进一天。');
   } else {
-    await consoleMessage(d.message || '操作失败');
+    await consoleMessage(messages.join('；'));
   }
   refresh(false); refreshOverview();
 }
