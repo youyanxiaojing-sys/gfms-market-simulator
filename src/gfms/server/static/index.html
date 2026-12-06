@@ -352,6 +352,14 @@
     border:1px solid #7f97b8;border-radius:3px;background:#152238}
   .evt-item:has(input:checked)::before{background:#ffb300;border-color:#ffb300;
     box-shadow:inset 0 0 0 2px #0d1626}
+
+  #toast{position:fixed;left:50%;bottom:44px;transform:translateX(-50%) translateY(10px);
+    z-index:95;padding:9px 16px;border-radius:5px;background:#16233a;color:#eaf2ff;
+    border:1px solid #3b5b8c;box-shadow:0 10px 30px #000000aa;font-size:13px;
+    opacity:0;pointer-events:none;transition:opacity .18s ease,transform .18s ease}
+  #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  #toast.ok{border-color:#19c37d;color:#c9ffe4}
+  #toast.bad{border-color:#e35d6a;color:#ffd9dd}
 </style>
 </head>
 <body>
@@ -611,6 +619,7 @@
   <span>模拟世界 · 行情由撮合生成 · 非投资建议</span>
   <span id="build-tag"></span>
 </div>
+<div id="toast" role="status"></div>
 <div id="tip-layer" role="tooltip"></div>
 <div id="admin-float">
   <div class="af-head"><b>管理控制台</b><span class="hint">拖动标题移动 · 拖右下角缩放</span>
@@ -1153,7 +1162,13 @@ function showLearnPane(id){
 }
 
 function toggleConsole(){ document.getElementById('console-drawer').classList.toggle('open'); refreshOverview(); }
-async function consoleMessage(text){ document.getElementById('console-msg').textContent = text; }
+async function consoleMessage(text){
+  document.getElementById('console-msg').textContent = text;
+  if (typeof showToast === 'function') {
+    const bad = /失败|错误|拒绝|参数错误/.test(text || '');
+    showToast((text || '').slice(0, 46), !bad);
+  }
+}
 async function consoleApi(url, body){
   const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   return r.json();
@@ -1164,9 +1179,20 @@ async function consolePolicy(action, bps){
   await consoleMessage(d.message || '操作失败');
   refresh(false); refreshOverview();
 }
+function showToast(text, ok = true){
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'show ' + (ok ? 'ok' : 'bad');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => { el.className = ''; }, 2600);
+}
 async function consoleInject(){
+  const button = document.querySelector('#console-drawer button[onclick="consoleInject()"]');
+  if (button && button.disabled) return;
   const picked = [...document.querySelectorAll('#cm-proto input[name="cm-evt"]:checked')].map(o => o.value);
-  if (!picked.length) { await consoleMessage('先选至少一个事件，按住 Ctrl 可以多选。'); return; }
+  if (!picked.length) { showToast('先勾选至少一个事件再注入', false); return; }
+  if (button) { button.disabled = true; button.textContent = '注入中…'; }
   const messages = [];
   let failures = 0;
   for (const prototype of picked) {
@@ -1181,9 +1207,12 @@ async function consoleInject(){
   if (picked.length && failures < picked.length) {
     await consoleApi('/api/step', {});
     await consoleMessage(messages.join('；') + '；已统一推进一天。');
+    showToast(`已注入 ${picked.length - failures} 个事件，并推进一天`, true);
   } else {
     await consoleMessage(messages.join('；'));
+    showToast('注入失败，看看下方操作回显', false);
   }
+  if (button) { button.disabled = false; button.textContent = '注入所选事件'; }
   refresh(false); refreshOverview();
 }
 async function consoleStep(){ await consoleApi('/api/step', {}); refresh(false); refreshOverview(); }
