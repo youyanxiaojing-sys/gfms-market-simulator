@@ -521,6 +521,7 @@
   <button onclick="openReport()">导出报告</button>
   <button onclick="exportTrades()">导出成交</button>
   <button onclick="openTimeTravel()">时间旅行</button>
+  <button onclick="hardRefresh()">刷新页面</button>
 </div>
 <select id="auto-speed" onchange="syncSpeed(this.value)" title="现实一秒对应多少模拟时间"
       style="position:fixed;top:10px;right:234px;z-index:41;height:28px;width:150px;padding:0 5px;background:#0d1626;color:#dbe7ff;border:1px solid #2a3b56;border-radius:4px;font-size:12px">
@@ -1298,7 +1299,7 @@ async function refresh(light){
       + `<span class="item ${chg >= 0 ? 'up' : 'down'}">${fmt(s.last_price)} ${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>`
       + `<span class="item">${s.date} · 第 ${s.day + 1} 个交易日</span>`
       + `<span class="item">涨跌停 ${(s.band ? (s.band.low/100).toFixed(2) + ' / ' + (s.band.high/100).toFixed(2) : '-')}</span>`
-      + `<span class="item">模拟世界 · 行情由撮合生成</span>`;
+      + `<span class="item">模拟世界 · 行情由撮合生成</span>` + `<span class="item" id="build-tag"></span>`;
   }
   const q = s.quote || {};
   window.LAST_QUOTE = q;
@@ -1704,10 +1705,13 @@ requestAnimationFrame(tickClock);
 
 
 let buildId = null;
+function hardRefresh(){ location.replace(location.pathname + '?v=' + Date.now()); }
 async function checkBuild(){
   try {
     const d = await (await fetch('/api/version', {cache:'no-store'})).json();
     const now = d.version + ':' + d.started_at;
+    const tag = document.getElementById('build-tag');
+    if (tag) tag.textContent = '版本 ' + d.version.slice(0, 6);
     if (buildId === null) { buildId = now; return; }
     if (now !== buildId) {
       buildId = now;
