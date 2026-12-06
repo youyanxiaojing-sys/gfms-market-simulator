@@ -1227,6 +1227,8 @@ class MarketWorld:
             )
             base = max(1, agent.initial_shares)
             skew_bps = max(-100, min(100, (inventory - base) * 10_000 // base))
+            # 借用高频做市的库存风险做法：库存越偏，价差越宽，不只是挪中枢。
+            half_spread_bps += abs(skew_bps) // 4
             # 报价中枢向“市场平均基本面”靠一部分：消息改变基本面后，
             # 价格才会经由做市商报价逐步反映出来，而不是只盯着上一笔成交价。
             peers = [item.fundamental for item in self.agents()
@@ -1237,6 +1239,9 @@ class MarketWorld:
             # 做市商保持基础挂单量；价差已经随波动走阔，不必再把量砍掉，
             # 否则高波动日的成交量反而更低，量价相关会变成负数。
             qty = self.ruleset.lot_size * max(1, 4 - self.vol_memory_bps // 150)
+            for stale in list(self.book.open_orders()):
+                if stale.account == key:
+                    self.cancel_order(stale.order_id, ts)
             bid = self._round_tick(max(low, center - spread))
             ask = self._round_tick(max(low, min(high, center + spread)))
             vol_ratio = self.vol_fast_bps * 100 // max(20, self.vol_slow_bps)
