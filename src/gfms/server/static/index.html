@@ -536,18 +536,6 @@
     <div class="pane" id="pane-limits"><div id="limits" class="muted"></div></div>
   </div>
 
-<div id="teaching-dock" aria-label="教学工具">
-  <span class="dock-label">教学工具<span class="dock-note">真实终端没有这些</span></span>
-  <button id="hint-toggle" onclick="toggleHints()">学习提示：开</button>
-  <button id="console-toggle" onclick="toggleConsole()">控制台</button>
-  <button onclick="openLearning()">学习中心</button>
-  <button onclick="runReview()">复盘</button>
-  <button onclick="runSummary()">本局总结</button>
-  <button onclick="openReport()">导出报告</button>
-  <button onclick="exportTrades()">导出成交</button>
-  <button onclick="openTimeTravel()">时间旅行</button>
-  <button onclick="hardRefresh()">刷新页面</button>
-</div>
 <div id="top-tools">
   <select id="auto-speed" onchange="syncSpeed(this.value)" title="现实一秒对应多少模拟时间">
     <option value="5">1 天 ≈ 1 月</option>
@@ -557,8 +545,7 @@
     <option value="3600">1 秒 = 1 小时</option>
     <option value="86400">1 秒 = 1 天（最快）</option>
   </select>
-  <button id="top-console" onclick="toggleConsole()">控制台</button>
-  <button id="dock-toggle" onclick="document.getElementById('teaching-dock').classList.toggle('open')">教学</button>
+  <button id="top-console" onclick="toggleConsole()">教学控制面板</button>
   <button id="auto-toggle" onclick="toggleAuto()">▶ 开始</button>
 </div>
 <div id="learning-modal" onclick="if(event.target===this) closeLearning()">
@@ -622,9 +609,26 @@
 </div>
 <aside id="console-drawer" aria-label="控制台">
   <div class="drawer-panel">
-  <div class="drawer-head"><h3>控制台 / CONSOLE</h3>
+  <div class="drawer-head"><h3>教学控制面板 / TEACHING &amp; CONTROL</h3>
       <span class="muted" style="font-size:10.5px;margin-left:auto;margin-right:10px">从右侧滑出 · 点关闭收起</span>
       <button onclick="toggleConsole()">关闭</button></div>
+
+  <div class="drawer-section teaching-tools">
+    <h4>教学与演示工具
+      <span class="tip" data-tip="这些功能真实交易软件没有，是专门给教学和演示用的：学习提示开关、学习中心、复盘、本局总结、导出报告、导出成交、时间旅行、刷新页面。">?</span>
+    </h4>
+    <div class="ctl-row">
+      <button id="hint-toggle" onclick="toggleHints()">学习提示：开</button>
+      <button onclick="openLearning()">学习中心</button>
+      <button onclick="runReview()">复盘</button>
+      <button onclick="runSummary()">本局总结</button>
+      <button onclick="openReport()">导出报告</button>
+      <button onclick="exportTrades()">导出成交</button>
+      <button onclick="openTimeTravel()">时间旅行</button>
+      <button onclick="hardRefresh()">刷新页面</button>
+    </div>
+    <div class="hint">这一栏是教学专用，真实终端里没有；下面的自动运行、资金、时间也属于实验控制。</div>
+  </div>
 
   <div class="drawer-section teaching-zone">
     <h4><span class="zone-badge">教学实验区</span>自动运行
