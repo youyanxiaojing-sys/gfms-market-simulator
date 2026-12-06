@@ -3,6 +3,11 @@
 本项目是《GFMS 全球金融市场模拟器 · 工程总任务书 v2.0》的实现。任务书原文在
 `docs/TASKBOOK.md`，它是唯一的需求依据，本文件只是入口。
 
+## 外部监工（Codex 等）
+
+如由其他代理做监工审计，先读 `docs/CODEX-REVIEW-BRIEF.md`，
+再执行 `scripts/verify_all.cmd` 或分别跑测试、验收、性能基准。
+
 ## 每个新会话的固定动作
 
 1. 读本文件。
