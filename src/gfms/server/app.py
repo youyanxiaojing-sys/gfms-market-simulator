@@ -636,6 +636,8 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             return str(moment.year)
         if period in ("1s", "5s"):
             return moment.strftime("%H:%M:%S")
+        if period in ("day", "all"):
+            return moment.strftime("%m-%d")
         return moment.strftime("%H:%M")
 
     def bars(self, market: str, stock: str, period: str = "day", adjust: str = "none") -> dict[str, Any]:

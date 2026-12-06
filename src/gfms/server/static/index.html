@@ -1487,7 +1487,7 @@ function drawKline(bars, period){
   const span = Math.max(1, hi - lo);
   const y = v => priceBottom - (priceBottom - priceTop) * (v - lo) / span;
   const step = plotW / Math.max(1, bars.length);
-  const bodyW = Math.max(1, Math.min(9, step * 0.6));
+  const bodyW = Math.max(2, Math.min(20, step * 0.68));
   const xAt = i => padL + i * step + step / 2;
   const volMax = Math.max(1, ...bars.map(b => b.volume));
 
@@ -1567,7 +1567,30 @@ function drawKline(bars, period){
     + refLine(quote.limit_low, '#19c37d', '');
   const legend = `<text x="${padL+2}" y="${priceTop+10}" fill="#f0b429" font-size="9.5">MA5</text>`
     + `<text x="${padL+34}" y="${priceTop+10}" fill="#46b3ff" font-size="9.5">MA10</text>`;
-  svg.innerHTML = grid.join('') + timeLabels.join('') + refs + volumes + candles + ma5 + ma10 + lastLine + legend;
+  svg.innerHTML = grid.join('') + timeLabels.join('') + refs + volumes + candles + ma5 + ma10 + lastLine + legend
+    + `<line id="kx-v" x1="0" y1="${priceTop}" x2="0" y2="${volBottom}" stroke="#8fb3e0" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`
+    + `<line id="kx-h" x1="${padL}" y1="0" x2="${padL+plotW}" y2="0" stroke="#8fb3e0" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`
+    + `<text id="kx-t" x="${padL+4}" y="${priceTop+12}" fill="#dbe7ff" font-size="10.5" opacity="0"></text>`;
+  svg.onmousemove = event => {
+    const rect = svg.getBoundingClientRect();
+    const mx = (event.clientX - rect.left) * w / rect.width;
+    let index = Math.floor((mx - padL) / step);
+    index = Math.max(0, Math.min(bars.length - 1, index));
+    const bar = bars[index];
+    const vLine = document.getElementById('kx-v');
+    const hLine = document.getElementById('kx-h');
+    const text = document.getElementById('kx-t');
+    if (!bar || !vLine || !hLine || !text) return;
+    vLine.setAttribute('x1', xAt(index)); vLine.setAttribute('x2', xAt(index));
+    vLine.setAttribute('opacity', '0.75');
+    hLine.setAttribute('y1', y(bar.close)); hLine.setAttribute('y2', y(bar.close));
+    hLine.setAttribute('opacity', '0.55');
+    text.setAttribute('opacity', '1');
+    text.textContent = `${bar.time || bar.date}  开 ${(bar.open/100).toFixed(2)}  高 ${(bar.high/100).toFixed(2)}  低 ${(bar.low/100).toFixed(2)}  收 ${(bar.close/100).toFixed(2)}  量 ${bar.volume}`;
+  };
+  svg.onmouseleave = () => {
+    ['kx-v','kx-h','kx-t'].forEach(id => { const el = document.getElementById(id); if (el) el.setAttribute('opacity','0'); });
+  };
 }
 
 async function post(url, body){
