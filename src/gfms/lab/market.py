@@ -241,6 +241,7 @@ class MarketWorld:
         self.causal_log: list[dict] = []
         self.event_history: list[dict] = []
         self.rumor_sentiment_bps = 0
+        self._hawkes = 0.0
         self.trades: list[Trade] = []
         self.closes: list[int] = []
         self.risk = 30  # 潜在风险偏好，整数，按日自回归进化
@@ -435,6 +436,8 @@ class MarketWorld:
         # 让“大波动后继续大波动”的通道失效。
         fear = max(-10, min(10, -self._last_return_bps // 40))
         # 已实现波动会抬高恐惧，这是波动聚集的结构性来源，不是外加噪声。
+        # Hawkes 自激：昨天的大波动会点燃今天更多的到达，随后逐日衰减。
+        self._hawkes = min(2.0, self._hawkes * 0.7 + abs(self._last_return_bps) / 80.0)
         self.vol_memory_bps = (self.vol_memory_bps * 47 + abs(self._last_return_bps) * 3) // 50
         self.vol_fast_bps = (self.vol_fast_bps * 6 + abs(self._last_return_bps) * 4) // 10
         self.vol_slow_bps = (self.vol_slow_bps * 19 + abs(self._last_return_bps)) // 20
@@ -889,8 +892,9 @@ class MarketWorld:
             return
         gen = self.rng.ephemeral("crowd", "activation", day.isoformat())
         vol_ratio = self.vol_fast_bps * 100 // max(20, self.vol_slow_bps)
+        excitation = 1.0 + min(1.5, self._hawkes)
         mean = (self.crowd_size * self.crowd_activation_bps * (50 + self.risk)
-                * min(300, max(60, vol_ratio)) // 10_000_000)
+                * min(300, max(60, vol_ratio)) // 10_000_000 * excitation)
         activated = int(gen.poisson(max(0.0, float(mean))))
         activated = min(activated, self.crowd_size)
         mid = self.book.last_price() or FUNDAMENTAL_INITIAL
@@ -1218,27 +1222,33 @@ class MarketWorld:
             # 库存控制型报价：价差随近期波动加宽，中间价按库存偏移，多头时整体下压。
             # 半价差按万分比：十个基点到三十五个基点，随波动与风险加宽但不再拉到上百点，
             # 否则高波动日没人能成交，量价相关会被做成负数。
-            half_spread_bps = 10 + min(25, (vol_bps + self.risk) // 8)
-            spread = max(self.ruleset.tick_size, mid * half_spread_bps * self.mm_spread_pct // 1_000_000)
             inventory = (
                 self.ledger.balance(agent.sec_available)
                 + self.ledger.balance(agent.sec_pending)
                 + self.ledger.balance(agent.sec_frozen)
             )
             base = max(1, agent.initial_shares)
-            skew_bps = max(-100, min(100, (inventory - base) * 10_000 // base))
-            # 借用高频做市的库存风险做法：库存越偏，价差越宽，不只是挪中枢。
-            half_spread_bps += abs(skew_bps) // 4
+            # Avellaneda–Stoikov 的两个核心量：保留价与最优价差。
+            # 库存偏离越多，保留价越往对手方向挪；波动越大，价差越宽。
+            inv_bps = (inventory - base) * 10_000 // base
+            skew_bps = max(-120, min(120, -inv_bps * 35 // 100))
+            half_spread_bps = 8 + min(30, vol_bps // 6) + abs(skew_bps) // 3
+            spread = max(self.ruleset.tick_size, mid * half_spread_bps * self.mm_spread_pct // 1_000_000)
             # 报价中枢向“市场平均基本面”靠一部分：消息改变基本面后，
             # 价格才会经由做市商报价逐步反映出来，而不是只盯着上一笔成交价。
             peers = [item.fundamental for item in self.agents()
                      if item.key not in self._exclude_from_auto]
             anchor = sum(peers) // max(1, len(peers))
-            center = anchor
-            center = center * (10_000 - skew_bps) // 10_000
-            # 做市商保持基础挂单量；价差已经随波动走阔，不必再把量砍掉，
-            # 否则高波动日的成交量反而更低，量价相关会变成负数。
+            center = anchor * (10_000 + skew_bps) // 10_000
+            # 队列反应：盘口哪边厚，做市商就在哪边多挂一点，让五档形状有依据。
+            bid_depth = sum(o.qty for o in self.book.open_orders()
+                            if o.side is Side.BUY and o.account != key)
+            ask_depth = sum(o.qty for o in self.book.open_orders()
+                            if o.side is Side.SELL and o.account != key)
+            total_depth = max(1, bid_depth + ask_depth)
+            imbalance = (bid_depth - ask_depth) * 100 // total_depth
             qty = self.ruleset.lot_size * max(1, 4 - self.vol_memory_bps // 150)
+            qty = qty * (100 + max(-50, min(50, imbalance // 2))) // 100
             for stale in list(self.book.open_orders()):
                 if stale.account == key:
                     self.cancel_order(stale.order_id, ts)
@@ -1248,7 +1258,7 @@ class MarketWorld:
             if vol_ratio > 220:
                 # 极端波动下做市商完全撤离，流动性瞬间消失
                 return
-            if vol_ratio > 145 or abs(skew_bps) > 150:
+            if vol_ratio > 145 or abs(inv_bps) > 150:
                 # 压力时只报能减少库存的一侧
                 if skew_bps > 0:
                     self.place_order(key, Side.SELL, qty, price=ask,
@@ -1625,6 +1635,7 @@ class MarketWorld:
 
     def clarify_rumor(self) -> None:
         self.rumor_sentiment_bps = 0
+        self._hawkes = 0.0
         self.news.append(
             Disclosure(
                 event_id=-(len(self.news) + 1),
