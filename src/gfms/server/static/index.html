@@ -342,9 +342,13 @@
         <p class="panel-title">主图
           <span>
             <select id="period" onchange="period=this.value; refresh()" style="padding:3px 6px">
-              <option value="day">日线</option><option value="minute">分钟线</option>
+              <option value="1s">1 秒</option><option value="5s">5 秒</option>
+              <option value="minute">分钟线</option>
               <option value="5m">5 分钟</option><option value="15m">15 分钟</option>
               <option value="60m">60 分钟</option>
+              <option value="day" selected>日线</option>
+              <option value="month">月线</option><option value="quarter">季线</option>
+              <option value="year">年线</option><option value="all">自成立以来</option>
             </select>
             <select id="adjust" onchange="refresh()" style="padding:3px 6px">
               <option value="none">不复权</option><option value="forward">前复权</option>
@@ -703,7 +707,7 @@ const INFO = {
   'fx-amount':'换汇金额：按模型汇率加点差，经换汇清算账户过账，人民币和美元两个账本各自平衡。',
   'cm-capital':'给玩家账户加钱或扣钱。走专用调整账户，属于管理员操作，会写进审计日志。',
   adjust:'复权：公司拆股或分红后，股价会出现“断层”，不是真的涨跌。不复权保留原始价格；前复权把历史价格按最新股本折算，看长期收益更准；后复权保持历史价不动、把之后的价格放大，看当时买入的累计回报更准。',
-  period:'周期：一根 K 线代表多长时间。分钟线看盘中节奏，日线看趋势。切到 5/15/60 分钟会按对应时长合并成交。',
+  period:'周期：一根 K 线代表多长时间。1 秒/5 秒看实时撮合，分钟线看盘中节奏，日线看趋势，月线季线年线看长期结构，自成立以来看全部历史。',
   'cm-speed':'自动运行速度：每秒推进多少模拟分钟。慢了看得清每笔变化，快了能快速经历一整天。',
   'cm-proto':'事件原型：每种事件有自己的影响范围、持续时间和幅度区间。供给冲击压成本，需求走弱压订单，政策收紧压估值。',
   'cm-sev':'轻重档：在原型自身的幅度区间里取一档。轻约取四分之一，中约一半，重约八成半，极端取满。越重，价格和基本面跌得越多。',

@@ -1051,3 +1051,22 @@ def test_company_detail_returns_links_and_financials() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_second_and_month_bars_are_consistent() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(2):
+            post_json(base + "/api/tick", {"seconds": 3600})
+        seconds = get_json(base + "/api/bars?market=CN&stock=AAA&period=1s")["bars"]
+        assert seconds, "秒级 K 线应有数据"
+        month = get_json(base + "/api/bars?market=CN&stock=AAA&period=month")["bars"]
+        assert month
+        bar = month[-1]
+        assert bar["high"] >= max(bar["open"], bar["close"])
+        assert bar["low"] <= min(bar["open"], bar["close"])
+        all_bars = get_json(base + "/api/bars?market=CN&stock=AAA&period=all")["bars"]
+        assert all_bars
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -612,8 +612,8 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         if key is None:
             return {"ok": False, "message": "没有这个市场或股票"}
         world = self.multi.markets[key].market
-        periods = {"1m": 60_000, "minute": 60_000, "5m": 300_000,
-                   "15m": 900_000, "60m": 3_600_000}
+        periods = {"1s": 1_000, "5s": 5_000, "1m": 60_000, "minute": 60_000,
+                   "5m": 300_000, "15m": 900_000, "60m": 3_600_000}
         if period in periods:
             step = periods[period]
             raw = aggregate(world.trades, step)
@@ -638,7 +638,35 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 raw = filled
             bars = raw[-240:]
         else:
-            bars = daily_bars(world.trades, world.calendar)
+            daily = daily_bars(world.trades, world.calendar)
+            if period in ("month", "quarter", "year") and daily:
+                def bucket(bar):
+                    moment = world.calendar.local_date(bar.start_ms)
+                    if period == "year":
+                        return (moment.year,)
+                    if period == "month":
+                        return (moment.year, moment.month)
+                    return (moment.year, (moment.month - 1) // 3 + 1)
+
+                grouped: dict[tuple, list] = {}
+                for bar in daily:
+                    name = bucket(bar)
+                    if name in grouped:
+                        row = grouped[name]
+                        row[3] = max(row[3], bar.high)
+                        row[4] = min(row[4], bar.low)
+                        row[5] = bar.close
+                        row[6] += bar.volume
+                        row[7] += bar.trades
+                    else:
+                        grouped[name] = [name, bar.start_ms, bar.open, bar.high,
+                                         bar.low, bar.close, bar.volume, bar.trades]
+                template = type(daily[0])
+                bars = [template(row[1], row[2], row[3], row[4], row[5], row[6], row[7])
+                        for row in grouped.values()]
+            else:
+                bars = daily
+            bars = bars[-240:]
         if adjust not in ("none", "forward", "backward"):
             adjust = "none"
         if adjust != "none" and period not in periods:
