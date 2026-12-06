@@ -26,6 +26,7 @@ from gfms.core.marketstate import classify
 from gfms.core.riskstats import matrix as risk_matrix
 from gfms.core.stats import typical_facts
 from gfms.content.holidays import HOLIDAYS_2026
+from gfms.content.financials import quarterly_reports
 from gfms.content.model import RELATIONS
 from gfms.content.universe import (
     INDUSTRIES,
@@ -948,6 +949,25 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
     def model_relations(self) -> dict[str, Any]:
         return {"ok": True, "relations": list(RELATIONS),
                 "note": "每一行都是代码里真实执行的运算；完整说明见 docs/MODEL-RELATIONS.md。"}
+
+    def company_detail(self, market: str, stock: str) -> dict[str, Any]:
+        key = self.key(market, stock)
+        if key is None:
+            return {"ok": False, "message": "没有这个公司"}
+        stock_market = self.markets[market]
+        world = stock_market.worlds.get(stock)
+        if world is None:
+            return {"ok": False, "message": "没有这个公司"}
+        links = []
+        for edge in stock_market.graph.neighbors(stock):
+            links.append({"target": edge.target, "name": name_of(edge.target),
+                          "elasticity_pct": edge.elasticity_pct, "lag_days": edge.lag_days})
+        reports = quarterly_reports(stock, world.agent(PLAYER).fundamental,
+                                    max(0, self.cursor))
+        return {"ok": True, "stock": stock, "name": name_of(stock),
+                "profile": profile_of(stock), "industry": getattr(stock_market, "industries", {}).get(stock, "综合"),
+                "links": links, "reports": reports,
+                "note": "财报由基本面与确定性噪声生成，用于阅读训练，不是真实披露。"}
 
     def names(self) -> dict[str, Any]:
         return {"ok": True,
@@ -1896,6 +1916,11 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(parsed.query)
             self._json(self.terminal.export_trades(query.get("market", ["CN"])[0],
                                                    query.get("stock", ["AAA"])[0]))
+            return
+        if parsed.path == "/api/company":
+            query = parse_qs(parsed.query)
+            self._json(self.terminal.company_detail(query.get("market", ["CN"])[0],
+                                                    query.get("stock", ["AAA"])[0]))
             return
         if parsed.path == "/api/model":
             self._json(self.terminal.model_relations())

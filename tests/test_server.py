@@ -1035,3 +1035,19 @@ def test_export_trades_returns_csv() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_company_detail_returns_links_and_financials() -> None:
+    server, base = start_server()
+    try:
+        data = get_json(base + "/api/company?market=CN&stock=AAA")
+        assert data["ok"] is True
+        assert data["name"]
+        assert len(data["reports"]) == 4
+        assert all("eps" in row and "revenue" in row for row in data["reports"])
+        first = data["reports"][-1]
+        again = get_json(base + "/api/company?market=CN&stock=AAA")["reports"][-1]
+        assert first == again
+    finally:
+        server.shutdown()
+        server.server_close()

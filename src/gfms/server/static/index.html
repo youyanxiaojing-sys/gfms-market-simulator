@@ -984,6 +984,25 @@ document.addEventListener('DOMContentLoaded', setupConsoleWindow);
 
 
 
+
+async function openCompanyDetail(code){
+  openDetail(nameOf(code) + ' · 上下游与财报', '加载中…');
+  const d = await (await fetch(`/api/company?market=${market}&stock=${code}`)).json();
+  if(!d.ok){ document.getElementById('detail-body').textContent = d.message || '读取失败'; return; }
+  const links = (d.links || []).map(item =>
+    `<tr><td>${item.name}</td><td>${item.target}</td><td>${item.elasticity_pct}%</td><td>${item.lag_days} 天</td></tr>`).join('')
+    || '<tr><td colspan="4" class="muted">没有登记下游公司</td></tr>';
+  const reports = (d.reports || []).map(row =>
+    `<tr><td>${row.quarter}</td><td>${(row.revenue/1e8).toFixed(2)} 亿</td>` +
+    `<td>${(row.net_profit/1e8).toFixed(2)} 亿</td><td>${row.eps.toFixed(2)}</td>` +
+    `<td>${row.gross_margin_pct}%</td><td>${(row.operating_cash/1e8).toFixed(2)} 亿</td></tr>`).join('');
+  document.getElementById('detail-body').innerHTML =
+    `<p>${d.profile || ''}</p><p class="muted">行业：${d.industry}</p>` +
+    `<h4>下游公司（冲击传给它）</h4><table><tr><th>公司</th><th>代码</th><th>弹性</th><th>滞后</th></tr>${links}</table>` +
+    `<h4>最近四个季度财报</h4><table><tr><th>季度</th><th>营收</th><th>净利</th><th>EPS</th><th>毛利率</th><th>经营现金流</th></tr>${reports}</table>` +
+    `<p class="muted">${d.note || ''}</p>`;
+}
+
 async function exportTrades(){
   const d = await (await fetch(`/api/export/trades?market=${market}&stock=${stock}`)).json();
   if (!d.ok) { document.getElementById('msg').textContent = d.message || '导出失败'; return; }
@@ -998,7 +1017,8 @@ function openLearning(){
   const box = document.getElementById('learn-companies');
   if (!box.dataset.filled) {
     box.innerHTML = Object.entries(PROFILE).map(([code, text]) =>
-      `<div class="learn-card"><b>${nameOf(code)}</b><p>${text}</p></div>`).join('');
+      `<div class="learn-card"><b>${nameOf(code)}</b><p>${text}</p>
+        <button onclick="openCompanyDetail('${code}')">上下游与财报</button></div>`).join('');
     box.dataset.filled = '1';
   }
   box.style.display = 'none';
