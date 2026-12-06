@@ -303,15 +303,15 @@ class MarketWorld:
             [(self._issuer, -int(total_shares)), (self._treasury, int(total_shares))],
             sim_ms=0,
             cause="创世：股份发行",
-            idempotency_key="genesis:issuance",
+            idempotency_key=f"genesis:issuance:{stock}",
         )
         kinds = agent_kinds or kinds_pool or ("noise", "trend", "value", "mm", "vol", "inst", "quant")
         self._post(
-            "genesis:company",
+            f"genesis:company:{stock}",
             [(self._central, -500_000_000), (self._company_cash, 500_000_000)],
             sim_ms=0,
             cause="创世：公司现金",
-            idempotency_key="genesis:company",
+            idempotency_key=f"genesis:company:{stock}",
         )
         for index in range(int(agent_count) + int(extra_lev) + int(extra_alloc)):
             key = f"agent:{index:03d}"
@@ -361,14 +361,14 @@ class MarketWorld:
                     [(self._central, -int(cash_per_agent)), (agent.cash_available, int(cash_per_agent))],
                     sim_ms=0,
                     cause="创世：初始资金",
-                    idempotency_key=f"genesis:cash:{key}",
+                    idempotency_key=f"genesis:cash:{stock}:{key}",
                 )
             self._post(
                 "genesis:securities",
                 [(self._treasury, -int(shares_per_agent)), (agent.sec_available, int(shares_per_agent))],
                 sim_ms=0,
                 cause="创世：初始持股",
-                idempotency_key=f"genesis:sec:{key}",
+                idempotency_key=f"genesis:sec:{stock}:{key}",
             )
         self.ledger.assert_invariants()
 
@@ -1569,7 +1569,7 @@ class MarketWorld:
                 ],
                 sim_ms=ts,
                 cause=f"{agent.key} 买入黄金（模型价）",
-                idempotency_key=f"gold:{key}",
+                idempotency_key=f"gold:{self.stock}:{key}",
             )
         else:
             held = self.ledger.balance(agent.gold)
@@ -1587,7 +1587,7 @@ class MarketWorld:
                 ],
                 sim_ms=ts,
                 cause=f"{agent.key} 卖出黄金（模型价）",
-                idempotency_key=f"gold:{key}",
+                idempotency_key=f"gold:{self.stock}:{key}",
             )
         return True
 
@@ -1612,7 +1612,7 @@ class MarketWorld:
                 ],
                 sim_ms=ts,
                 cause=f"{agent.key} 买入债券（模型价）",
-                idempotency_key=f"bond:{key}",
+                idempotency_key=f"bond:{self.stock}:{key}",
             )
         else:
             held = self.ledger.balance(agent.bond)
@@ -1630,7 +1630,7 @@ class MarketWorld:
                 ],
                 sim_ms=ts,
                 cause=f"{agent.key} 卖出债券（模型价）",
-                idempotency_key=f"bond:{key}",
+                idempotency_key=f"bond:{self.stock}:{key}",
             )
         return True
 

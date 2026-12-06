@@ -25,6 +25,7 @@ from gfms.core.marketstate import classify
 from gfms.core.riskstats import matrix as risk_matrix
 from gfms.core.stats import typical_facts
 from gfms.content.holidays import HOLIDAYS_2026
+from gfms.content.model import RELATIONS
 from gfms.content.universe import (
     INDUSTRIES,
     COMPANY_NAMES,
@@ -587,8 +588,12 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             cap = price * shares
             members.append({"stock": key, "price": price, "shares": shares, "cap": cap})
             total += cap
-        for item in members:
-            item["weight_bp"] = (item["cap"] * 10_000 // total) if total else 0
+        if members and total:
+            for item in members:
+                item["weight_bp"] = item["cap"] * 10_000 // total
+            # 整数取整会丢几个基点，补到权重最大的一只，保证合计正好一万
+            largest = max(members, key=lambda item: item["weight_bp"])
+            largest["weight_bp"] += 10_000 - sum(item["weight_bp"] for item in members)
         members.sort(key=lambda item: item["weight_bp"], reverse=True)
         return {"ok": True, "members": members}
 
@@ -870,6 +875,51 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
 
 
 
+
+    def portfolio(self) -> dict[str, Any]:
+        """玩家持仓明细：按市场、股票拆开，含待交收与冻结。"""
+        rows = []
+        for market_key, market in self.markets.items():
+            first_world = market.worlds[MARKETS[market_key][0]]
+            agent = first_world.agent(PLAYER)
+            cash = first_world.ledger.balance(agent.cash_available)
+            frozen_cash = first_world.ledger.balance(agent.cash_frozen)
+            for stock, world in market.worlds.items():
+                holder = world.agent(PLAYER)
+                shares = (world.ledger.balance(holder.sec_available)
+                          + world.ledger.balance(holder.sec_pending)
+                          + world.ledger.balance(holder.sec_frozen))
+                price = world.book.last_price() or 10_000
+                rows.append({
+                    "market": market_key, "stock": stock, "name": name_of(stock),
+                    "shares": shares,
+                    "pending": world.ledger.balance(holder.sec_pending),
+                    "frozen": world.ledger.balance(holder.sec_frozen),
+                    "price": price, "value": shares * price,
+                    "cash": cash, "frozen_cash": frozen_cash,
+                })
+        total_value = sum(row["value"] for row in rows)
+        return {"ok": True, "rows": rows, "total_value": total_value,
+                "wallets": {"CNY": self.cn.worlds["AAA"].ledger.balance(self.cn.worlds["AAA"].agent(PLAYER).cash_available),
+                            "USD": self.us.ledger.balance(self.us.agent(PLAYER).cash_available)}}
+
+    def ledger_detail(self) -> dict[str, Any]:
+        """各市场账本按单元汇总；正常应全部为零。"""
+        data = {}
+        for market_key, market in self.markets.items():
+            totals = market.ledger.unit_totals()
+            data[market_key] = {unit: value for unit, value in totals.items() if value != 0} or {"合计": 0}
+        return {"ok": True, "markets": data,
+                "note": "每个单元的资金与证券合计必须为零；非零说明账本出错。"}
+
+    def fees_detail(self) -> dict[str, Any]:
+        rows = []
+        for market_key, market in self.markets.items():
+            world = market.worlds[MARKETS[market_key][0]]
+            rows.append({"market": market_key, "fees": world.fee_balance()})
+        return {"ok": True, "rows": rows,
+                "note": "费用与税进入交易所费用账户，不销毁也不创造货币。"}
+
     def health(self) -> dict[str, Any]:
         worlds = [link.market for link in self.multi.markets.values()]
         return {
@@ -891,6 +941,10 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         rows += [f"{t.trade_id},{t.ts},{t.price},{t.qty},{t.buyer},{t.seller}" for t in world.trades]
         return {"ok": True, "filename": f"{market}-{stock}-trades.csv",
                 "content": "\n".join(rows) + "\n", "count": len(world.trades)}
+
+    def model_relations(self) -> dict[str, Any]:
+        return {"ok": True, "relations": list(RELATIONS),
+                "note": "每一行都是代码里真实执行的运算；完整说明见 docs/MODEL-RELATIONS.md。"}
 
     def names(self) -> dict[str, Any]:
         return {"ok": True,
@@ -1796,6 +1850,15 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/admin/users":
             self._json(self.terminal.admin_users())
             return
+        if parsed.path == "/api/portfolio":
+            self._json(self.terminal.portfolio())
+            return
+        if parsed.path == "/api/ledger":
+            self._json(self.terminal.ledger_detail())
+            return
+        if parsed.path == "/api/fees":
+            self._json(self.terminal.fees_detail())
+            return
         if parsed.path == "/api/health":
             self._json(self.terminal.health())
             return
@@ -1803,6 +1866,9 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(parsed.query)
             self._json(self.terminal.export_trades(query.get("market", ["CN"])[0],
                                                    query.get("stock", ["AAA"])[0]))
+            return
+        if parsed.path == "/api/model":
+            self._json(self.terminal.model_relations())
             return
         if parsed.path == "/api/names":
             self._json(self.terminal.names())

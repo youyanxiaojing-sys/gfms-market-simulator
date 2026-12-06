@@ -163,6 +163,16 @@
     box-shadow:0 24px 60px #000000cc;padding:14px 16px 18px;width:min(880px,94vw);max-height:86vh;overflow:auto}
   #learning-modal.open{display:flex}
   @media(max-width:760px){.learn-grid{grid-template-columns:1fr}}
+  #detail-modal{position:fixed;inset:0;z-index:95;display:none;align-items:center;justify-content:center;background:#000000b0}
+  #detail-modal.open{display:flex}
+  #detail-modal .box{width:min(720px,94vw);max-height:82vh;overflow:auto;background:#0b1220;
+    border:1px solid #2a3b56;border-radius:6px;padding:16px 18px;box-shadow:0 24px 60px #000}
+  #detail-modal h3{margin:0 0 10px;font-size:14px;color:#eef3fb}
+  #detail-modal table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px}
+  #detail-modal th,#detail-modal td{padding:5px 6px;border-bottom:1px solid #1f2d42;text-align:right}
+  #detail-modal th:first-child,#detail-modal td:first-child{text-align:left}
+  .kpi-click{cursor:pointer}
+  .kpi-click:hover .value{color:#9fc4ff}
   #info-modal{position:fixed;inset:0;z-index:90;display:none;align-items:center;justify-content:center;background:#000000b0}
   #info-modal.open{display:flex}
   #info-modal .box{width:min(560px,92vw);background:#0b1220;border:1px solid #2a3b56;border-radius:6px;
@@ -284,11 +294,11 @@
 
   <div class="kpis">
     <div class="card"><div class="label">最新价 / 涨跌幅</div><div class="value" id="price">-</div></div>
-    <div class="card"><div class="label">可用资金</div><div class="value" id="cash">-</div></div>
-    <div class="card"><div class="label">持仓（股）</div><div class="value" id="shares">-</div></div>
-    <div class="card"><div class="label">T+1 / 待交收</div><div class="value" id="pending">-</div></div>
-    <div class="card"><div class="label">账本自检</div><div class="value" id="totals" style="font-size:13px">-</div></div>
-    <div class="card"><div class="label">费用与税</div><div class="value" id="fees" style="font-size:13px">-</div></div>
+    <div class="card kpi-click" onclick="showWallets()"><div class="label">可用资金</div><div class="value" id="cash">-</div></div>
+    <div class="card kpi-click" onclick="showPortfolio()"><div class="label">持仓（股）</div><div class="value" id="shares">-</div></div>
+    <div class="card kpi-click" onclick="showPortfolio()"><div class="label">T+1 / 待交收</div><div class="value" id="pending">-</div></div>
+    <div class="card kpi-click" onclick="showLedger()"><div class="label">账本自检</div><div class="value" id="totals" style="font-size:13px">-</div></div>
+    <div class="card kpi-click" onclick="showFees()"><div class="label">费用与税</div><div class="value" id="fees" style="font-size:13px">-</div></div>
   </div>
 
   <div class="layout">
@@ -473,6 +483,7 @@
       <button class="active" data-pane="learn-glossary" onclick="showLearnPane('learn-glossary')">名词表</button>
       <button data-pane="learn-companies" onclick="showLearnPane('learn-companies')">公司档案</button>
       <button data-pane="learn-chain" onclick="showLearnPane('learn-chain')">联动关系</button>
+      <button data-pane="learn-model" onclick="showLearnPane('learn-model')">函数关系</button>
     </div>
     <div class="pane active" id="learn-glossary" style="display:block">
       <div class="learn-grid">
@@ -491,6 +502,7 @@
       </div>
     </div>
     <div class="pane" id="learn-companies" style="display:none"></div>
+    <div class="pane" id="learn-model" style="display:none"></div>
     <div class="pane" id="learn-chain" style="display:none">
       <div class="learn-card"><b>加息 → 债券</b><p>政策利率上升，新债收益率更高，旧债价格下跌；债券收益率跟着政策利率走。</p></div>
       <div class="learn-card"><b>加息 → 黄金</b><p>黄金不生息。利率越高，拿着黄金的机会成本越大，金价通常下跌；降息反之。</p></div>
@@ -502,6 +514,12 @@
   </div>
 </div>
 <div id="tip-layer" role="tooltip"></div>
+<div id="detail-modal" onclick="if(event.target===this) closeDetail()">
+  <div class="box" style="width:min(720px,94vw)">
+    <h3 id="detail-title">明细</h3><div id="detail-body">加载中…</div>
+    <button onclick="closeDetail()">关闭</button>
+  </div>
+</div>
 <div id="info-modal" onclick="if(event.target===this) closeInfo()">
   <div class="box"><h3 id="info-title">说明</h3><div id="info-body"></div>
   <button onclick="closeInfo()">知道了</button></div>
@@ -945,12 +963,23 @@ function openLearning(){
     box.dataset.filled = '1';
   }
   box.style.display = 'none';
+  const model = document.getElementById('learn-model');
+  if (model && !model.dataset.filled) {
+    fetch('/api/model').then(r => r.json()).then(d => {
+      const rows = (d.relations || []).map(item =>
+        `<tr><td>${item.input}</td><td>${item.output}</td><td>${item.formula}</td><td>${item.lag}</td></tr>`).join('');
+      model.innerHTML = `<table><tr><th>输入</th><th>输出</th><th>怎么算</th><th>滞后</th></tr>${rows}</table>` +
+        `<p class="muted">${d.note || ''}</p>`;
+      model.dataset.filled = '1';
+    });
+  }
+  model.style.display = 'none';
 }
 function closeLearning(){ document.getElementById('learning-modal').classList.remove('open'); }
 function showLearnPane(id){
   document.querySelectorAll('#learn-tabs button').forEach(btn =>
     btn.classList.toggle('active', btn.dataset.pane === id));
-  ['learn-glossary','learn-companies','learn-chain'].forEach(pid => {
+  ['learn-glossary','learn-companies','learn-chain','learn-model'].forEach(pid => {
     const el = document.getElementById(pid);
     if (el) el.style.display = (pid === id) ? 'block' : 'none';
   });
@@ -1012,6 +1041,57 @@ document.addEventListener('DOMContentLoaded', () => {
   updateEstimate();
 });
 const SCROLL_IDS = ['trades','book','orders','index-members','news','facts','risk','limits','watch-list','alerts'];
+
+function closeDetail(){ document.getElementById('detail-modal').classList.remove('open'); }
+function openDetail(title, html){
+  document.getElementById('detail-title').textContent = title;
+  document.getElementById('detail-body').innerHTML = html;
+  document.getElementById('detail-modal').classList.add('open');
+}
+async function showPortfolio(){
+  openDetail('持仓明细', '加载中…');
+  const d = await (await fetch('/api/portfolio')).json();
+  if (!d.ok) { openDetail('持仓明细', d.message || '读取失败'); return; }
+  const rows = d.rows.map(r => `<tr><td>${r.name}</td><td>${r.market}</td>` +
+    `<td>${r.shares.toLocaleString()}</td><td>${r.pending.toLocaleString()}</td>` +
+    `<td>${(r.price/100).toFixed(2)}</td><td>${(r.value/100).toFixed(2)}</td></tr>`).join('');
+  openDetail('持仓明细', `<table><tr><th>股票</th><th>市场</th><th>持股</th><th>待交收</th><th>现价</th><th>市值</th></tr>${rows}` +
+    `<tr><td colspan="5"><b>合计市值</b></td><td><b>${(d.total_value/100).toFixed(2)}</b></td></tr></table>`);
+}
+async function showWallets(){
+  openDetail('资金明细', '加载中…');
+  const d = await (await fetch('/api/portfolio')).json();
+  if (!d.ok) { openDetail('资金明细', d.message || '读取失败'); return; }
+  const byMarket = {};
+  d.rows.forEach(r => { byMarket[r.market] = {cash: r.cash, frozen: r.frozen_cash}; });
+  const rows = Object.entries(byMarket).map(([market, item]) =>
+    `<tr><td>${market} 可用</td><td>${(item.cash/100).toFixed(2)}</td></tr>` +
+    `<tr><td>${market} 冻结</td><td>${(item.frozen/100).toFixed(2)}</td></tr>`).join('');
+  openDetail('资金明细', `<table><tr><th>项目</th><th>金额</th></tr>${rows}` +
+    `<tr><td>人民币钱包</td><td>${(d.wallets.CNY/100).toFixed(2)}</td></tr>` +
+    `<tr><td>美元钱包</td><td>${(d.wallets.USD/100).toFixed(2)}</td></tr></table>` +
+    `<p class="muted">同一市场内多只股票共用一笔现金，冻结会直接占用可用资金。</p>`);
+}
+async function showLedger(){
+  openDetail('账本自检', '加载中…');
+  const d = await (await fetch('/api/ledger')).json();
+  if (!d.ok) { openDetail('账本自检', d.message || '读取失败'); return; }
+  const rows = Object.entries(d.markets).map(([market, totals]) => {
+    const text = Object.entries(totals).map(([unit, value]) => `${unit}: ${value}`).join('<br>');
+    const ok = Object.values(totals).every(value => value === 0);
+    return `<tr><td>${market}</td><td class="${ok ? 'ok' : 'warn'}">${text}</td></tr>`;
+  }).join('');
+  openDetail('账本自检', `<table><tr><th>市场</th><th>单元合计（应为零）</th></tr>${rows}</table>` +
+    `<p class="muted">${d.note}</p>`);
+}
+async function showFees(){
+  openDetail('费用与税明细', '加载中…');
+  const d = await (await fetch('/api/fees')).json();
+  if (!d.ok) { openDetail('费用与税明细', d.message || '读取失败'); return; }
+  const rows = d.rows.map(r => `<tr><td>${r.market}</td><td>${(r.fees/100).toFixed(2)}</td></tr>`).join('');
+  openDetail('费用与税明细', `<table><tr><th>市场</th><th>累计</th></tr>${rows}</table><p class="muted">${d.note}</p>`);
+}
+
 function showInfoPane(id){
   document.querySelectorAll('#info-tabbar button').forEach(btn =>
     btn.classList.toggle('active', btn.dataset.pane === id));

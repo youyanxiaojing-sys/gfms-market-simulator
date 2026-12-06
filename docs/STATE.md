@@ -104,6 +104,8 @@
 | 交易复盘 | 部分实现（追涨杀跌、过度交易、处置效应、仓位集中度） | `src/gfms/core/review.py`、`tests/test_review.py` |
 | 下单风险提示 | 已验证（仓位集中、近期波动、资金将用尽三类提示随订单返回） | `src/gfms/server/app.py`、`tests/test_server.py` |
 | 模型局限与伦理说明 | 已验证（终端与预览页常驻九条局限与免责声明，接口可查） | `src/gfms/content/limitations.py`、`tests/test_server.py` |
+| 模型关系表与耦合测试 | 已验证（13 条输入→输出关系入表，学习中心可查；耦合测试覆盖政策链、行业差异、跨境放大与资金守恒） | `docs/MODEL-RELATIONS.md`、`tests/test_coupling.py`、`/api/model` |
+| 聚合值点击明细 | 已验证（持仓、可用资金、待交收、账本自检、费用税可点开逐股票/逐市场明细弹窗） | `src/gfms/server/app.py`、`src/gfms/server/static/index.html`、`tests/test_server.py` |
 | 全量验收汇总 | 已验证（A1–A22 全部真执行，22/22 通过，约 87 秒） | `scripts/acceptance.py`、`docs/evidence/acceptance.txt` |
 | 教学层门禁（A20） | 已验证（蝴蝶、蒙特卡洛、运气技能、反事实、情景复盘五项串跑，证据 teaching-gate.txt） | `scripts/teaching_gate.py` |
 | 情景运行器 | 已验证（十二个情景按配置跑通、结果与引导问题可查，/api/scenario） | `src/gfms/lab/scenario_run.py`、`tests/test_scenario_run.py` |
