@@ -1261,7 +1261,7 @@ async function refresh(light){
 
   const adjustMode = ($('adjust') || {}).value || 'none';
   const kb = await (await fetch(`/api/bars?market=${market}&stock=${stock}&period=${period}&adjust=${adjustMode}`)).json();
-  drawKline(kb.bars || []);
+  drawKline(kb.bars || [], period);
 
   $('news').innerHTML = (s.news || []).map(n =>
     `<div class="news-item"><div>${n.text}</div>` +
@@ -1280,7 +1280,13 @@ function drawLine(id, values, color){
 }
 function drawKline(bars){
   const svg = document.getElementById('kline');
-  if(!bars.length){ svg.innerHTML = '<text x="16" y="40" fill="#6f7f95" font-size="13">暂时没有成交，先点开始或推进一天</text>'; return; }
+  if(!bars.length){
+    const why = period === 'day'
+      ? '还没有收盘数据：先点「开始」，或点「推进一个交易日」。'
+      : '当前周期的盘中还没有成交：先开始运行，等这一时段出现第一笔成交。';
+    svg.innerHTML = `<text x="16" y="40" fill="#6f7f95" font-size="13">${why}</text>`;
+    return;
+  }
   const marks = causalDates;
   const w = 860, h = 320;
   const padL = 10, padR = 58, padT = 12, padB = 22;
