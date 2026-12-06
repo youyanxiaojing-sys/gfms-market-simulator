@@ -265,6 +265,16 @@
     header{gap:8px}
     #meta{margin-left:0;width:100%}
   }
+
+  #admin-float{position:fixed;right:16px;bottom:16px;width:min(560px,94vw);height:min(660px,84vh);
+    display:none;flex-direction:column;z-index:85;background:#0a0f17;border:1px solid #2a3b56;
+    border-radius:6px;box-shadow:0 20px 50px #000000cc;overflow:hidden;resize:both}
+  #admin-float.open{display:flex}
+  #admin-float .af-head{display:flex;align-items:center;gap:8px;padding:6px 8px;cursor:move;
+    background:#0d1626;border-bottom:1px solid #1f2d42;user-select:none}
+  #admin-float .af-head b{font-size:12px;letter-spacing:.12em;color:#eef3fb}
+  #admin-float .af-head .hint{font-size:10px;color:#6f7f95;margin-left:auto}
+  #admin-float iframe{flex:1;border:0;width:100%;background:#0a0f17}
 </style>
 </head>
 <body>
@@ -531,6 +541,11 @@
   </div>
 </div>
 <div id="tip-layer" role="tooltip"></div>
+<div id="admin-float">
+  <div class="af-head"><b>管理控制台</b><span class="hint">拖动标题移动 · 拖右下角缩放</span>
+    <button onclick="closeAdminWindow()">关闭</button></div>
+  <iframe id="admin-frame" src="about:blank" title="管理控制台"></iframe>
+</div>
 <div id="detail-modal" onclick="if(event.target===this) closeDetail()">
   <div class="box" style="width:min(720px,94vw)">
     <h3 id="detail-title">明细</h3><div id="detail-body">加载中…</div>
@@ -595,7 +610,7 @@
     <h4>管理员分区 / ADMIN<span class="tip" data-tip="这一区只给管理员或老师用：调政策、放事件、改玩家资金、看事后真值。它们是世界的输入，不是行情本身；每做一个动作都会写进审计，并沿着模型传导到价格、债券、黄金和其他股票。">?</span></h4>
     <div class="ctl-row">
       <button onclick="revealTruth(); consoleMessage('事后真值已显示在交易页消息栏')">事后真值</button>
-      <button onclick="openAdmin()">打开完整管理页</button>
+      <button onclick="openAdminWindow()">打开完整管理页</button>
     </div>
   </div>
   <div class="drawer-columns">
@@ -1521,7 +1536,43 @@ async function runScenario(){
     `引导问题：${(r.questions || []).join('；')}`;
 }
 function openReport(){ window.open(`/api/report?market=${market}&stock=${stock}`, '_blank'); }
-function openAdmin(){ window.open('/admin', '_blank'); }
+let adminTimer = null;
+function openAdminWindow(){
+  const box = document.getElementById('admin-float');
+  const frame = document.getElementById('admin-frame');
+  if (!box.classList.contains('open')) {
+    frame.src = '/admin';
+    box.classList.add('open');
+    document.getElementById('msg').textContent = '管理控制台已打开：拖动标题移动，拖右下角缩放；盘面会继续刷新。';
+  }
+  if (adminTimer === null) {
+    adminTimer = setInterval(() => { if (box.classList.contains('open')) refresh(true); }, 2000);
+  }
+}
+function closeAdminWindow(){
+  document.getElementById('admin-float').classList.remove('open');
+  if (adminTimer !== null) { clearInterval(adminTimer); adminTimer = null; }
+}
+document.addEventListener('DOMContentLoaded', () => {
+  const box = document.getElementById('admin-float');
+  const head = box && box.querySelector('.af-head');
+  if (!head) return;
+  let dragging = false, sx = 0, sy = 0, sl = 0, st = 0;
+  head.addEventListener('mousedown', event => {
+    if (event.target.closest('button')) return;
+    const rect = box.getBoundingClientRect();
+    box.style.left = rect.left + 'px'; box.style.top = rect.top + 'px';
+    box.style.right = 'auto'; box.style.bottom = 'auto';
+    dragging = true; sx = event.clientX; sy = event.clientY; sl = rect.left; st = rect.top;
+    event.preventDefault();
+  });
+  window.addEventListener('mousemove', event => {
+    if (!dragging) return;
+    box.style.left = Math.max(0, Math.min(innerWidth - 120, sl + event.clientX - sx)) + 'px';
+    box.style.top = Math.max(0, Math.min(innerHeight - 60, st + event.clientY - sy)) + 'px';
+  });
+  window.addEventListener('mouseup', () => { dragging = false; });
+});
 async function runSummary(){
   const r = await (await fetch(`/api/summary?market=${market}&stock=${stock}`)).json();
   if(!r.ok){ $('msg').textContent = r.message || '总结失败'; return; }
