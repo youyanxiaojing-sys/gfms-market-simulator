@@ -991,11 +991,14 @@ function toggleAuto(force){
       if (autoTimer !== null) autoTimer = setTimeout(loop, speed >= 86400 ? 0 : 120);
     };
     autoTimer = setTimeout(loop, 0);
+    window.AUTO_RUNNING = true;
     document.getElementById('auto-toggle').textContent = '⏸ 暂停';
     const state = document.getElementById('cm-auto-state'); if (state) state.textContent = '运行中';
     period = 'minute'; const sel = document.getElementById('period'); if (sel) sel.value = 'minute';
   } else if (!want && autoTimer !== null) {
     clearTimeout(autoTimer); autoTimer = null;
+    window.AUTO_RUNNING = false;
+    refresh(true);
     document.getElementById('auto-toggle').textContent = '▶ 开始';
     const state = document.getElementById('cm-auto-state'); if (state) state.textContent = '已暂停';
   }
@@ -1694,7 +1697,7 @@ function tickClock(){
   const state = window.SIM_CLOCK;
   if (clock && state && state.base) {
     const speed = Number((document.getElementById('auto-speed') || document.getElementById('cm-speed') || {}).value || 900);
-    const elapsed = Math.min(1000, performance.now() - state.at);
+    const elapsed = window.AUTO_RUNNING ? Math.min(1000, performance.now() - state.at) : 0;
     const moment = state.base + elapsed / 1000 * speed * 1000;
     const text = beijingFormat.format(new Date(moment)).replace(/\//g, '-');
     clock.textContent = '模拟 ' + text + ' ' + state.phase + '（北京时间）';
