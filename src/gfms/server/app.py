@@ -624,6 +624,20 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             return {"ok": False, "message": "没有这个行业"}
         return {"ok": True, "name": name, "members": list(members), "index": self.cn.industry_index(name)}
 
+
+    @staticmethod
+    def _bar_label(world, start_ms: int, period: str) -> str:
+        moment = world.calendar.local_datetime(start_ms)
+        if period == "month":
+            return moment.strftime("%Y-%m")
+        if period == "quarter":
+            return f"{moment.year}Q{(moment.month - 1) // 3 + 1}"
+        if period == "year":
+            return str(moment.year)
+        if period in ("1s", "5s"):
+            return moment.strftime("%H:%M:%S")
+        return moment.strftime("%H:%M")
+
     def bars(self, market: str, stock: str, period: str = "day", adjust: str = "none") -> dict[str, Any]:
         key = self.key(market, stock)
         if key is None:
@@ -705,7 +719,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             "ok": True,
             "bars": [
                 {"date": world.calendar.local_date(b.start_ms).isoformat(),
-                 "time": world.calendar.local_datetime(b.start_ms).strftime("%H:%M"),
+                 "time": self._bar_label(world, b.start_ms, period),
                  "open": b.open, "high": b.high, "low": b.low, "close": b.close, "volume": b.volume}
                 for b in bars[-60:]
             ],
