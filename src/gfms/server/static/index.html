@@ -1487,7 +1487,7 @@ function drawKline(bars, period){
   const span = Math.max(1, hi - lo);
   const y = v => priceBottom - (priceBottom - priceTop) * (v - lo) / span;
   const step = plotW / Math.max(1, bars.length);
-  const bodyW = Math.max(2, Math.min(8, step * 0.5));
+  const bodyW = Math.max(2, Math.min(12, step * 0.7));
   const xAt = i => padL + i * step + step / 2;
   const volMax = Math.max(1, ...bars.map(b => b.volume));
 
@@ -1518,7 +1518,9 @@ function drawKline(bars, period){
     const tip = `<title>${b.time || b.date} 开 ${(b.open/100).toFixed(2)} 高 ${(b.high/100).toFixed(2)} 低 ${(b.low/100).toFixed(2)} 收 ${(b.close/100).toFixed(2)} 量 ${b.volume}</title>`;
     return mark + `<g style="cursor:pointer" onclick="showDayNews('${b.date}')">${tip}`
       + `<line x1="${x}" y1="${y(b.high)}" x2="${x}" y2="${y(b.low)}" stroke="${color}" stroke-width="1"/>`
-      + `<rect x="${x - bodyW/2}" y="${Math.min(top,bottom)}" width="${bodyW}" height="${Math.max(1, Math.abs(bottom-top))}" fill="${color}"/></g>`;
+      + (up
+          ? `<rect x="${x - bodyW/2}" y="${Math.min(top,bottom)}" width="${bodyW}" height="${Math.max(1.2, Math.abs(bottom-top))}" fill="none" stroke="${color}" stroke-width="1.1"/></g>`
+          : `<rect x="${x - bodyW/2}" y="${Math.min(top,bottom)}" width="${bodyW}" height="${Math.max(1.2, Math.abs(bottom-top))}" fill="${color}"/></g>`);
   }).join('');
 
   const volumes = bars.map((b, i) => {
