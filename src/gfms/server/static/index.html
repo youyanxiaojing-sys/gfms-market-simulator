@@ -1486,9 +1486,17 @@ function drawKline(bars, period){
   if (hi - lo < minSpan) { const mid = Math.floor((hi + lo)/2); lo = mid - Math.floor(minSpan/2); hi = mid + Math.floor(minSpan/2); }
   const span = Math.max(1, hi - lo);
   const y = v => priceBottom - (priceBottom - priceTop) * (v - lo) / span;
-  const step = plotW / Math.max(1, bars.length);
-  const bodyW = Math.max(2, Math.min(12, step * 0.7));
-  const xAt = i => padL + i * step + step / 2;
+  window.KLINE_BARS = bars;
+  const view = window.KLINE_VIEW || (window.KLINE_VIEW = {zoom: 1, pan: 0, period: null});
+  if (view.period !== period) { view.zoom = 1; view.pan = 0; view.period = period; }
+  let step = 12 * view.zoom;
+  step = Math.max(3, Math.min(40, step));
+  const total = step * bars.length;
+  const minPan = Math.min(0, plotW - total);
+  view.pan = Math.max(minPan, Math.min(0, view.pan));
+  const bodyW = Math.max(2, Math.min(11, step * 0.7));
+  const startX = padL + plotW - total + view.pan;
+  const xAt = i => startX + i * step + step / 2;
   const volMax = Math.max(1, ...bars.map(b => b.volume));
 
   const grid = [];
@@ -1573,7 +1581,18 @@ function drawKline(bars, period){
     + `<line id="kx-v" x1="0" y1="${priceTop}" x2="0" y2="${volBottom}" stroke="#8fb3e0" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`
     + `<line id="kx-h" x1="${padL}" y1="0" x2="${padL+plotW}" y2="0" stroke="#8fb3e0" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`
     + `<text id="kx-t" x="${padL+4}" y="${priceTop+12}" fill="#dbe7ff" font-size="10.5" opacity="0"></text>`;
+  svg.style.cursor = 'grab';
+  svg.onmousedown = event => {
+    window.KLINE_DRAG = {x: event.clientX, pan: view.pan};
+    svg.style.cursor = 'grabbing';
+    event.preventDefault();
+  };
   svg.onmousemove = event => {
+    if (window.KLINE_DRAG) {
+      view.pan = Math.max(minPan, Math.min(0, window.KLINE_DRAG.pan + (event.clientX - window.KLINE_DRAG.x)));
+      drawKline(window.KLINE_BARS, period);
+      return;
+    }
     const rect = svg.getBoundingClientRect();
     const mx = (event.clientX - rect.left) * w / rect.width;
     let index = Math.floor((mx - padL) / step);
@@ -1591,7 +1610,14 @@ function drawKline(bars, period){
     text.textContent = `${bar.time || bar.date}  开 ${(bar.open/100).toFixed(2)}  高 ${(bar.high/100).toFixed(2)}  低 ${(bar.low/100).toFixed(2)}  收 ${(bar.close/100).toFixed(2)}  量 ${bar.volume}`;
   };
   svg.onmouseleave = () => {
+    window.KLINE_DRAG = null; svg.style.cursor = 'grab';
     ['kx-v','kx-h','kx-t'].forEach(id => { const el = document.getElementById(id); if (el) el.setAttribute('opacity','0'); });
+  };
+  window.onmouseup = () => { window.KLINE_DRAG = null; svg.style.cursor = 'grab'; };
+  svg.onwheel = event => {
+    event.preventDefault();
+    view.zoom = Math.max(0.5, Math.min(5, view.zoom * (event.deltaY > 0 ? 0.9 : 1.1)));
+    drawKline(window.KLINE_BARS, period);
   };
 }
 

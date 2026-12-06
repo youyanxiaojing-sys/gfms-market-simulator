@@ -723,7 +723,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 {"date": world.calendar.local_date(b.start_ms).isoformat(),
                  "time": self._bar_label(world, b.start_ms, period),
                  "open": b.open, "high": b.high, "low": b.low, "close": b.close, "volume": b.volume}
-                for b in bars[-60:]
+                for b in bars[-240:]
             ],
         }
 
