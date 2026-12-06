@@ -59,6 +59,7 @@ class EventInstance:
     severity_pct: int = 100
     recovery_left: int = 0
     intervention: bool = False  # 管理员强制注入，进入实验元数据
+    priced_in: bool = False  # 注入时已即时计入基本面，首日不再重复漂移
 
     def current_effect_bps(self) -> int:
         base = self.effect_bps * self.severity_pct // 100

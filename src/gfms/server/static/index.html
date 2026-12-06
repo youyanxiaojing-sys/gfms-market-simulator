@@ -437,6 +437,7 @@
   <button onclick="runReview()">复盘</button>
   <button onclick="runSummary()">本局总结</button>
   <button onclick="openReport()">导出报告</button>
+  <button onclick="exportTrades()">导出成交</button>
 </div>
 <button id="auto-toggle" onclick="toggleAuto()" style="position:fixed;top:10px;right:14px;z-index:40">▶ 开始</button>
 <div id="learning-modal" onclick="if(event.target===this) closeLearning()">
@@ -900,6 +901,15 @@ function setupConsoleWindow(){
 }
 document.addEventListener('DOMContentLoaded', setupConsoleWindow);
 
+
+
+async function exportTrades(){
+  const d = await (await fetch(`/api/export/trades?market=${market}&stock=${stock}`)).json();
+  if (!d.ok) { document.getElementById('msg').textContent = d.message || '导出失败'; return; }
+  const blob = new Blob([d.content], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = d.filename; a.click();
+}
 
 function openLearning(){
   const modal = document.getElementById('learning-modal');

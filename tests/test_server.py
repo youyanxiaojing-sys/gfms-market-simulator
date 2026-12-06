@@ -1007,3 +1007,31 @@ def test_policy_hike_reprices_fundamentals_immediately() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_health_endpoint_reports_ledger_invariants() -> None:
+    server, base = start_server()
+    try:
+        post_json(base + "/api/tick", {"minutes": 60})
+        data = get_json(base + "/api/health")
+        assert data["ok"] is True
+        assert data["currency_total"] == 0
+        assert data["securities_total"] == 0
+        assert data["markets"] == 30
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_export_trades_returns_csv() -> None:
+    server, base = start_server()
+    try:
+        for _ in range(3):
+            post_json(base + "/api/step", {})
+        data = get_json(base + "/api/export/trades?market=CN&stock=AAA")
+        assert data["ok"] is True
+        assert data["content"].splitlines()[0].startswith("trade_id")
+        assert data["count"] >= 1
+    finally:
+        server.shutdown()
+        server.server_close()

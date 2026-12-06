@@ -684,6 +684,24 @@ class MarketWorld:
         return {"price_before": before or 0, "price_after": self.book.last_price() or 0}
 
 
+
+    def apply_event_now(self, effect_bps: int, tag: str = "news") -> dict[str, int]:
+        """事件注入时立即重估基本面并重新撮合，避免“消息发了价格不动”。"""
+        before = self.book.last_price()
+        for agent in self.agents():
+            agent.fundamental = max(1, agent.fundamental * (10_000 + effect_bps) // 10_000)
+        day = (self._day_state or {}).get("day")
+        if day is not None:
+            ts = max(self.clock.now_ms, self.calendar.open_ms(day))
+            self._rate_shock_seq += 1
+            for key in self.agent_keys():
+                if key in self._exclude_from_auto:
+                    continue
+                self._agent_order(key, 950 + self._rate_shock_seq, day, ts, prefix=f"{tag}:")
+        self.causal_log.append({"day": self._day_index, "source": tag,
+                                "target": "market", "amount": effect_bps})
+        return {"price_before": before or 0, "price_after": self.book.last_price() or 0}
+
     def herding_bps(self) -> int:
         """羊群信号：最近五日的涨跌方向占比，正数偏多、负数偏空。"""
         recent = self.closes[-5:]
@@ -1138,7 +1156,13 @@ class MarketWorld:
             )
             base = max(1, agent.initial_shares)
             skew_bps = max(-100, min(100, (inventory - base) * 10_000 // base))
-            center = mid * (10_000 - skew_bps) // 10_000
+            # 报价中枢向“市场平均基本面”靠一部分：消息改变基本面后，
+            # 价格才会经由做市商报价逐步反映出来，而不是只盯着上一笔成交价。
+            peers = [item.fundamental for item in self.agents()
+                     if item.key not in self._exclude_from_auto]
+            anchor = sum(peers) // max(1, len(peers))
+            center = anchor
+            center = center * (10_000 - skew_bps) // 10_000
             # 做市商保持基础挂单量；价差已经随波动走阔，不必再把量砍掉，
             # 否则高波动日的成交量反而更低，量价相关会变成负数。
             qty = self.ruleset.lot_size * max(1, 4 - self.vol_memory_bps // 150)

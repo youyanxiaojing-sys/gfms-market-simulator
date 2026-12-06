@@ -51,6 +51,11 @@
 | 价格冲击（A11） | 已验证（大单扫档、小单不扫档） | `tests/test_price_impact.py` |
 | 公司行为（分红 / 停牌 / 拆股 / 退市） | 已验证（分红、停牌、二比一拆股、连续低价退市；增发未做） | `src/gfms/lab/market.py`、`tests/test_corporate.py` |
 | 保证金、强平与融券 | 已验证（动态维持比例、借款与融券上限、强平；默认人群含两个杠杆代理，与波动去杠杆联动） | `src/gfms/lab/market.py`、`tests/test_margin.py` |
+| 业绩资金流 | 已验证（每三十个交易日，亏损代理现金按比例转给盈利代理，货币总量不变） | `src/gfms/lab/market.py`、`tests/test_feedback.py` |
+| 羊群与情绪反馈 | 已验证（最近五日涨跌方向进入散户买卖概率，新闻情绪叠加） | `src/gfms/lab/market.py`、`tests/test_feedback.py` |
+| 卖出即时定价 | 已验证（事件注入立即重估基本面并重新撮合，首日不再重复漂移） | `src/gfms/lab/market.py`、`src/gfms/server/app.py` |
+| 模拟世界时钟 | 已验证（顶部显示北京时间到秒，按自动速度插值，标注交易阶段） | `src/gfms/server/static/index.html` |
+| 全局悬浮提示 | 已验证（单一浮层跟随元素，自动左右上下贴边翻转，窄屏不被裁切） | `src/gfms/server/static/index.html` |
 | 行业间联动网络 | 已验证（能源→材料→工业→消费、金融→工业等默认连边，冲击按弹性与滞后逐跳传导；有网与无网对照实测材料股基本面 9213 vs 9830） | `src/gfms/lab/stockmarket.py`、`tests/test_industry_network.py` |
 | 新闻情绪影响散户 | 已验证（最近五条披露的平均倾向进入散户买卖概率，利好偏买、利空偏卖） | `src/gfms/lab/market.py`、`tests/test_industry_network.py` |
 | 行业分层与行业指数 | 部分实现（股票归属行业、行业冲击只打成员、行业间按弹性与滞后传导、行业指数接口与终端走势图；行业级事件原型已建） | `src/gfms/lab/stockmarket.py`、`tests/test_stockmarket.py` |

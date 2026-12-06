@@ -869,6 +869,29 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         return {"ok": True, "market": market, "companies": rows}
 
 
+
+    def health(self) -> dict[str, Any]:
+        worlds = [link.market for link in self.multi.markets.values()]
+        return {
+            "ok": True,
+            "day": self.cursor,
+            "markets": len(worlds),
+            "currency_total": sum(world.currency_total() for world in worlds),
+            "securities_total": sum(world.security_total() for world in worlds),
+            "last_price": self.multi.markets[f"CN:{MARKETS['CN'][0]}"].market.book.last_price(),
+            "note": "本币与证券总额必须为零；非零说明账本出问题。",
+        }
+
+    def export_trades(self, market: str = "CN", stock: str = "AAA") -> dict[str, Any]:
+        key = self.key(market, stock)
+        if key is None:
+            return {"ok": False, "message": "没有这个市场或股票"}
+        world = self.multi.markets[key].market
+        rows = ["trade_id,sim_ms,price,qty,buyer,seller"]
+        rows += [f"{t.trade_id},{t.ts},{t.price},{t.qty},{t.buyer},{t.seller}" for t in world.trades]
+        return {"ok": True, "filename": f"{market}-{stock}-trades.csv",
+                "content": "\n".join(rows) + "\n", "count": len(world.trades)}
+
     def names(self) -> dict[str, Any]:
         return {"ok": True,
                 "names": {code: name_of(code) for stocks in MARKETS.values() for code in stocks},
@@ -1217,7 +1240,9 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 effect_bps=scaled,
                 remaining_days=days,
                 intervention=forced,
+                priced_in=True,
             ))
+            target.apply_event_now(scaled, tag="news")
             if forced:
                 target.intervention_count += 1
             applied += 1
@@ -1770,6 +1795,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/admin/users":
             self._json(self.terminal.admin_users())
+            return
+        if parsed.path == "/api/health":
+            self._json(self.terminal.health())
+            return
+        if parsed.path == "/api/export/trades":
+            query = parse_qs(parsed.query)
+            self._json(self.terminal.export_trades(query.get("market", ["CN"])[0],
+                                                   query.get("stock", ["AAA"])[0]))
             return
         if parsed.path == "/api/names":
             self._json(self.terminal.names())
