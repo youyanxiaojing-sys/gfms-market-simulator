@@ -28,6 +28,12 @@ SCENARIO_SETUP: dict[str, dict[str, Any]] = {
     "pandemic": {"preset": "stress", "event": ("demand_slump", -300, 10)},
     "rumor": {"preset": "standard", "rumor": -150},
     "flash_crash": {"preset": "stress", "event": ("supply_shock", -350, 3)},
+    "financial_crisis": {"preset": "stress",
+                         "events": [("policy_tightening", -300, 14), ("demand_slump", -260, 18)]},
+    "chip_boom": {"preset": "standard",
+                  "events": [("tech_breakthrough", 180, 12), ("demand_boom", 120, 10)]},
+    "election": {"preset": "turbulent",
+                 "events": [("regulatory_probe", -160, 12), ("policy_tightening", -90, 8)]},
 }
 
 
@@ -51,8 +57,13 @@ def run_scenario(key: str, seed: int = 1, days: int = 60) -> dict[str, Any]:
         world.inject_rumor(int(setup["rumor"]))
 
     trading_days = world.trading_dates(days)
-    if "event" in setup and trading_days:
-        prototype, effect, duration = setup["event"]
+    event_list = []
+    if "event" in setup:
+        event_list.append(setup["event"])
+    event_list.extend(setup.get("events", []))
+    for event_index, (prototype, effect, duration) in enumerate(event_list):
+        if not trading_days:
+            break
         from gfms.core.events import EventInstance
 
         known = EVENT_PROTOTYPES + EXTRA_PROTOTYPES + REGION_PROTOTYPES + INDUSTRY_PROTOTYPES + COMPANY_PROTOTYPES
@@ -62,9 +73,10 @@ def run_scenario(key: str, seed: int = 1, days: int = 60) -> dict[str, Any]:
                     world.events.register(item)
                     break
         world.events.active.append(
-            EventInstance(1, prototype, 0, duration_days=int(duration),
+            EventInstance(event_index + 1, prototype, 0, duration_days=int(duration),
                           effect_bps=int(effect), remaining_days=int(duration))
         )
+    if event_list and trading_days:
         world.run_day(trading_days[0])
         trading_days = trading_days[1:]
 

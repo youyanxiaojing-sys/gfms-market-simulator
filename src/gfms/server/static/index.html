@@ -473,6 +473,7 @@
   <button onclick="runSummary()">本局总结</button>
   <button onclick="openReport()">导出报告</button>
   <button onclick="exportTrades()">导出成交</button>
+  <button onclick="openTimeTravel()">时间旅行</button>
 </div>
 <select id="auto-speed" onchange="syncSpeed(this.value)" title="现实一秒对应多少模拟时间"
       style="position:fixed;top:10px;right:234px;z-index:41;height:28px;width:150px;padding:0 5px;background:#0d1626;color:#dbe7ff;border:1px solid #2a3b56;border-radius:4px;font-size:12px">
@@ -1080,6 +1081,60 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 const SCROLL_IDS = ['trades','book','orders','index-members','news','facts','risk','limits','watch-list','alerts'];
 
+
+let ttResult = null;
+function openTimeTravel(){
+  const s = window.LAST_STATE || {};
+  const now = Number(s.day || 0);
+  const back = Math.max(0, now - 5);
+  openDetail('时间旅行：回到某一天，换个条件重跑', `
+    <p class="muted">当前在第 ${now} 个交易日。选一天退回，换一个市场状态后重新跑，
+    系统会给你两条世界线的对比。前提是那天有存档快照，否则会从当前状态分叉。</p>
+    <div class="fxrow">
+      <label>回到第 <input id="tt-day" type="number" min="0" max="${now}" value="${back}" style="width:80px"> 个交易日</label>
+      <select id="tt-preset">
+        <option value="">条件不变</option>
+        <option value="turbulent">换成动荡状态</option>
+        <option value="stress">换成压力状态</option>
+        <option value="standard">换回平稳状态</option>
+      </select>
+      <button onclick="runTimeTravel()">重跑并对比</button>
+    </div>
+    <div id="tt-out"></div>`);
+}
+async function runTimeTravel(){
+  const day = Number(document.getElementById('tt-day').value || 0);
+  const preset = document.getElementById('tt-preset').value || null;
+  const out = document.getElementById('tt-out');
+  out.innerHTML = '重跑中…';
+  const r = await fetch('/api/admin/fork', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({market, stock, day, preset})});
+  const d = await r.json();
+  if(!d.ok){ out.innerHTML = `<p class="muted">${d.message || '重跑失败'}</p>`; return; }
+  ttResult = d.fork;
+  const f = d.fork;
+  const diff = (f.child_price || 0) - (f.parent_price || 0);
+  out.innerHTML = `<table>
+    <tr><th>世界线</th><th>第几天</th><th>最后价格</th><th>摘要</th></tr>
+    <tr><td>原来</td><td>${f.day}</td><td>${(f.parent_price/100).toFixed(2)}</td><td>${f.parent_digest}</td></tr>
+    <tr><td>重跑</td><td>${f.day}</td><td>${(f.child_price/100).toFixed(2)}</td><td>${f.child_digest}</td></tr>
+    </table>
+    <p class="muted">同一条件下两条线价格差 ${(diff/100).toFixed(2)} 元。条件不同，路径就会不同。</p>
+    <button onclick="exportTimeTravel()">导出对比 CSV</button>`;
+}
+function exportTimeTravel(){
+  if(!ttResult) return;
+  const rows = [
+    ['世界线','回到第几天','最后价格','摘要'],
+    ['原来', ttResult.day, (ttResult.parent_price/100).toFixed(2), ttResult.parent_digest],
+    ['重跑', ttResult.day, (ttResult.child_price/100).toFixed(2), ttResult.child_digest],
+  ];
+  const csv = rows.map(row => row.join(',')).join(String.fromCharCode(10));
+  const blob = new Blob([csv], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = '时间旅行对比.csv'; a.click();
+}
+
 function closeDetail(){ document.getElementById('detail-modal').classList.remove('open'); }
 function openDetail(title, html){
   document.getElementById('detail-title').textContent = title;
@@ -1156,6 +1211,7 @@ async function refresh(light){
   }
   const q = s.quote || {};
   window.LAST_QUOTE = q;
+  window.LAST_STATE = s;
   const fmtP = v => (v === null || v === undefined) ? '—' : (v / 100).toFixed(2);
   const amplitude = ((m.amplitude_bps || 0) / 100).toFixed(2);
   const strip = $('quote-strip');
