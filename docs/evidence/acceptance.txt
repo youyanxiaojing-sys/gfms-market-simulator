@@ -1,8 +1,8 @@
 GFMS 全量验收汇总
-生成时间：2026-12-06 01:12:57
+生成时间：2026-12-06 13:24:24
 
-通过  A1 完整交易：tests/test_market.py::test_a1_player_buys_partially_cancels_and_sells（0.8s）
-通过  A2 撮合百万条差分：tests/test_differential.py::test_differential_one_million_commands（63.0s）
+通过  A1 完整交易：tests/test_market.py::test_a1_player_buys_partially_cancels_and_sells（1.1s）
+通过  A2 撮合百万条差分：tests/test_differential.py::test_differential_one_million_commands（60.3s）
 通过  A3 账本守恒：30 个模拟日，货币与证券总额均为零
 通过  A4 无头自主运行：10 个模拟日，价格与成交持续产生
 通过  A5 时间控制：暂停/变速/单步/跳转与连续运行摘要一致
@@ -16,12 +16,12 @@ GFMS 全量验收汇总
 通过  A13 跨市场传导：tests/test_multi.py（1.0s）
 通过  A14 金融实体反馈：tests/test_macro.py, tests/test_lags.py（0.9s）；含多尺度滞后通道
 通过  A15 资金联动：高风险下配置者减持股票
-通过  A16 混沌：种子 1 加一个基点扰动后分叉，最大价差 435，末日价差 48
+通过  A16 混沌：种子 1 加一个基点扰动后分叉，最大价差 246，末日价差 246
 通过  A17 离线：tests/test_offline.py（0.8s）
 通过  A18 恢复：tests/test_crash_recovery.py（1.1s）
-通过  A19 对照实验：tests/test_experiment.py（2.8s）
-通过  A20 教学功能：scripts/teaching_gate.py（11.8s）
-通过  A21 双端：tests/test_terminal_ui.py（6.8s）
-通过  A22 长跑：tests/test_long_run.py（8.6s）
+通过  A19 对照实验：tests/test_experiment.py（2.9s）
+通过  A20 教学功能：scripts/teaching_gate.py（12.1s）
+通过  A21 双端：tests/test_terminal_ui.py（9.2s）
+通过  A22 长跑：tests/test_long_run.py（7.9s）
 
-通过 22/22，耗时 101.0 秒
+通过 22/22，耗时 100.8 秒
