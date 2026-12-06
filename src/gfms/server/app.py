@@ -1076,12 +1076,15 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
 
 
 
-    def tick(self, minutes: int = 15) -> dict[str, Any]:
-        """自动运行的节拍：把世界向前推进若干模拟分钟，跨日则结算并递增日期。"""
+    def tick(self, minutes: int = 15, seconds: float | None = None) -> dict[str, Any]:
+        """自动运行的节拍：按分钟或秒推进，跨日则结算并递增日期。"""
         if self.cursor >= len(self.days):
             return {"ok": True, "finished": True, "day": self.cursor}
         day = self.days[self.cursor]
-        result = self.multi.tick(day, max(1, min(240, int(minutes))))
+        if seconds is None:
+            result = self.multi.tick(day, max(1, min(240, int(minutes))))
+        else:
+            result = self.multi.tick_seconds(day, max(1.0, min(2_592_000.0, float(seconds))))
         if result["finished"]:
             self.cursor += 1
             self.check_alerts()
@@ -2016,7 +2019,9 @@ class Handler(BaseHTTPRequestHandler):
             "/api/convert": self.terminal.convert,
             "/api/bond": self.terminal.bond,
             "/api/step": lambda _payload: self.terminal.step(),
-            "/api/tick": lambda payload: self.terminal.tick(int(payload.get("minutes", 15))),
+            "/api/tick": lambda payload: self.terminal.tick(
+                int(payload.get("minutes", 15)),
+                payload.get("seconds")),
             "/api/admin/capital": self.terminal.admin_capital,
         }
         handler = routes.get(self.path)

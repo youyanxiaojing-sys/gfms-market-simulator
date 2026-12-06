@@ -144,13 +144,19 @@ class MultiMarket:
 
     def tick(self, day: date, minutes: int = 15) -> dict[str, object]:
         """把每个市场向前推进若干模拟分钟；跨日时返回 finished。"""
+        return self._advance(day, max(1, int(minutes)) * 60_000)
+
+    def tick_seconds(self, day: date, seconds: float) -> dict[str, object]:
+        """按秒推进，支持“现实一秒走一分钟”以下的慢速档位。"""
+        return self._advance(day, max(1, int(float(seconds) * 1000)))
+
+    def _advance(self, day: date, delta_ms: int) -> dict[str, object]:
         if self._day != day:
             self._day = day
             self._finalized = set()
             self._today_drift = None
         self._start_composite_day()
         closed: dict[str, str] = {}
-        delta_ms = max(1, int(minutes)) * 60_000
         ordered = self.ordered_keys(day)
         for key in ordered:
             if key in self._finalized:

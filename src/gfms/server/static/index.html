@@ -473,6 +473,15 @@
   <button onclick="openReport()">导出报告</button>
   <button onclick="exportTrades()">导出成交</button>
 </div>
+<select id="auto-speed" onchange="syncSpeed(this.value)" title="现实一秒对应多少模拟时间"
+      style="position:fixed;top:10px;right:112px;z-index:41;height:28px;background:#0d1626;color:#dbe7ff;border:1px solid #2a3b56;border-radius:4px;font-size:12px">
+  <option value="5">现实 1 天 ≈ 模拟 1 月</option>
+  <option value="60">现实 1 秒 = 模拟 1 分钟</option>
+  <option value="300">现实 1 秒 = 模拟 5 分钟</option>
+  <option value="900" selected>现实 1 秒 = 模拟 15 分钟</option>
+  <option value="3600">现实 1 秒 = 模拟 1 小时</option>
+  <option value="86400">现实 1 秒 = 模拟 1 天</option>
+</select>
 <button id="auto-toggle" onclick="toggleAuto()" style="position:fixed;top:10px;right:14px;z-index:40">▶ 开始</button>
 <div id="learning-modal" onclick="if(event.target===this) closeLearning()">
   <div class="drawer-panel" style="width:min(880px,94vw);height:80vh;overflow:auto">
@@ -537,10 +546,13 @@
     <div class="ctl-row">
       <button onclick="toggleAuto(true)">开始</button>
       <button onclick="toggleAuto(false)">暂停</button>
-      <select id="cm-speed">
-        <option value="5">慢（每秒 5 分钟）</option>
-        <option value="15" selected>中（每秒 15 分钟）</option>
-        <option value="45">快（每秒 45 分钟）</option>
+      <select id="cm-speed" onchange="syncSpeed(this.value)">
+        <option value="5">现实 1 天 ≈ 模拟 1 月</option>
+        <option value="60">每秒 1 分钟</option>
+        <option value="300">每秒 5 分钟</option>
+        <option value="900" selected>每秒 15 分钟</option>
+        <option value="3600">每秒 1 小时</option>
+        <option value="86400">每秒 1 天</option>
       </select>
       <span id="cm-auto-state" class="hint">已暂停</span>
     </div>
@@ -871,14 +883,25 @@ async function showCalendar(){
 
 
 let autoTimer = null;
+function syncSpeed(value){
+  const visible = document.getElementById('auto-speed');
+  const panel = document.getElementById('cm-speed');
+  if (visible && visible.value !== value) visible.value = value;
+  if (panel && panel.value !== value) panel.value = value;
+  try { localStorage.setItem('gfms-speed', value); } catch (e) {}
+}
+try {
+  const saved = localStorage.getItem('gfms-speed');
+  if (saved) document.addEventListener('DOMContentLoaded', () => syncSpeed(saved));
+} catch (e) {}
 function toggleAuto(force){
   const want = (force === true) ? true : (force === false ? false : autoTimer === null);
   if (want && autoTimer === null) {
-    const speed = Number((document.getElementById('cm-speed') || {}).value || 15);
+    const speed = Number((document.getElementById('auto-speed') || document.getElementById('cm-speed') || {}).value || 900);
     let ticks = 0;
     autoTimer = setInterval(async () => {
       try {
-        const result = await consoleApi('/api/tick', {minutes: speed});
+        const result = await consoleApi('/api/tick', {seconds: speed});
         ticks += 1;
         if (result.closed_day || result.finished || ticks % 10 === 0) {
           await refresh(false);
@@ -1462,9 +1485,9 @@ setInterval(() => {
   const clock = document.getElementById('sim-clock');
   const state = window.SIM_CLOCK;
   if (!clock || !state || !state.base) return;
-  const speed = Number((document.getElementById('cm-speed') || {}).value || 15);
+  const speed = Number((document.getElementById('auto-speed') || document.getElementById('cm-speed') || {}).value || 900);
   const elapsed = Math.min(1000, performance.now() - state.at);
-  const moment = state.base + elapsed / 1000 * speed * 60 * 1000;
+  const moment = state.base + elapsed / 1000 * speed * 1000;
   const text = beijingFormat.format(new Date(moment)).replace(/\//g, '-');
   clock.textContent = '模拟 ' + text + ' ' + state.phase + '（北京时间）';
 }, 250);
