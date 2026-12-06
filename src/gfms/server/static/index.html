@@ -378,7 +378,7 @@
 
   <div class="kpis">
     <div class="card"><div class="label">最新价 / 涨跌幅</div><div class="value" id="price">-</div></div>
-    <div class="card kpi-click" onclick="showWallets()"><div class="label">可用资金</div><div class="value" id="cash">-</div></div>
+    <div class="card kpi-click" onclick="showWallets()"><div class="label">可用资金</div><div class="value" id="cash">-</div><span id="cash-note"></span></div>
     <div class="card kpi-click" onclick="showPortfolio()"><div class="label">持仓（股）</div><div class="value" id="shares">-</div></div>
     <div class="card kpi-click" onclick="showPortfolio()"><div class="label">T+1 / 待交收</div><div class="value" id="pending">-</div></div>
     <div class="card kpi-click" onclick="showLedger()"><div class="label">账本自检</div><div class="value" id="totals" style="font-size:13px">-</div></div>
@@ -780,8 +780,8 @@ let causalDates = new Set();
 
 const INFO = {
   price:'最新价：最近一笔撮合成交的价格，涨跌幅相对昨收。例：昨天收 100 元，现价 102 元就是涨 2%。',
-  cash:'可用资金：现在能立刻用来买入的钱，挂单冻结的不算。像钱包里能马上花的现金，购物车预扣的不算。',
-  shares:'持仓：持有的股票数量，括号里是相对成本的浮盈浮亏。例：成本 95、现价 100、持 1000 股，浮盈 5000 元。',
+  cash:'可用资金：现在能立刻用来买入的钱，挂单冻结的不算。每 60 个交易日公司会按持股分红，现金会增加，下方会标出累计分红；那不是凭空造钱，是从公司现金账户划过来的。',
+  shares:'持仓：持有的股票数量，括号里是浮动盈亏，随股价实时变化。例：现价从 100 跌到 90、持 10 万股，这里会显示 -100 万，不是扣了你现金。',
   pending:'T+1 待交收：今天买的股票明天才能卖。像今天取的快递，明天才允许退货。',
   totals:'账本自检：复式账本每笔两边相等，所以合计恒为零。像记账时左边支出、右边收入，加总必须对得上。',
   fees:'费用与税：本市场累计收取的佣金和印花税，全部通过账本过账进入交易所费用账户。',
@@ -1361,6 +1361,13 @@ async function refresh(light){
   if (s.limit_state === 'limit_down') $('meta').textContent += ' · 跌停封板';
   $('meta').textContent += ` · 振幅 ${((m.amplitude_bps || 0) / 100).toFixed(2)}% · 成交量 ${(m.volume || 0).toLocaleString()} · 状态 ${(reg.labels || []).join(' / ') || '样本不足'}`;
   $('cash').textContent = fmt(s.account.cash);
+  const note = document.getElementById('cash-note');
+  if (note) {
+    const div = Number(s.account.dividends || 0);
+    note.textContent = div > 0 ? `其中累计分红 +${(div/100).toFixed(2)}` : '';
+    note.style.color = '#19c37d';
+    note.style.fontSize = '10px';
+  }
   $('cash').dataset.raw = String(s.account.cash || 0);
   const m0 = s.metrics || {};
   const pnl = (m0.pnl || 0) / 100;
@@ -1526,9 +1533,7 @@ function drawKline(bars, period){
     const tip = `<title>${b.time || b.date} 开 ${(b.open/100).toFixed(2)} 高 ${(b.high/100).toFixed(2)} 低 ${(b.low/100).toFixed(2)} 收 ${(b.close/100).toFixed(2)} 量 ${b.volume}</title>`;
     return mark + `<g style="cursor:pointer" onclick="showDayNews('${b.date}')">${tip}`
       + `<line x1="${x}" y1="${y(b.high)}" x2="${x}" y2="${y(b.low)}" stroke="${color}" stroke-width="1"/>`
-      + (up
-          ? `<rect x="${x - bodyW/2}" y="${Math.min(top,bottom)}" width="${bodyW}" height="${Math.max(1.2, Math.abs(bottom-top))}" fill="none" stroke="${color}" stroke-width="1.1"/></g>`
-          : `<rect x="${x - bodyW/2}" y="${Math.min(top,bottom)}" width="${bodyW}" height="${Math.max(1.2, Math.abs(bottom-top))}" fill="${color}"/></g>`);
+      + `<rect x="${x - bodyW/2}" y="${Math.min(top,bottom)}" width="${bodyW}" height="${Math.max(1.2, Math.abs(bottom-top))}" fill="${color}"/></g>`;
   }).join('');
 
   const volumes = bars.map((b, i) => {

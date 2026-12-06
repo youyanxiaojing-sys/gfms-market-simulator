@@ -232,6 +232,7 @@ class Terminal:
             },
             "account": {
                 "cash": world.ledger.balance(agent.cash_available),
+                "dividends": world.player_dividends,
                 "frozen": world.ledger.balance(agent.cash_frozen),
                 "shares": world.ledger.balance(agent.sec_available),
                 "pending": world.ledger.balance(agent.sec_pending),

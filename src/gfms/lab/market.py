@@ -39,6 +39,7 @@ from gfms.core.sfc import SfcEconomy
 from gfms.core.scheduler import Phase, Scheduler
 
 FUNDAMENTAL_INITIAL = 10_000
+PLAYER = "agent:000"
 
 EVENT_PROTOTYPES = (
     EventPrototype("supply_shock", "supply", 2, 400,
@@ -242,6 +243,7 @@ class MarketWorld:
         self.event_history: list[dict] = []
         self.rumor_sentiment_bps = 0
         self._hawkes = 0.0
+        self.player_dividends = 0
         self.trades: list[Trade] = []
         self.closes: list[int] = []
         self.risk = 30  # 潜在风险偏好，整数，按日自回归进化
@@ -1636,6 +1638,7 @@ class MarketWorld:
     def clarify_rumor(self) -> None:
         self.rumor_sentiment_bps = 0
         self._hawkes = 0.0
+        self.player_dividends = 0
         self.news.append(
             Disclosure(
                 event_id=-(len(self.news) + 1),
@@ -1675,6 +1678,16 @@ class MarketWorld:
             if amount:
                 postings.append((agent.cash_available, amount))
                 total += amount
+                if agent.key == PLAYER:
+                    self.player_dividends += amount
+                    self.news.append(Disclosure(
+                        event_id=-(len(self.news) + 1),
+                        publish_day=self._day_index,
+                        source=SourceType.OFFICIAL,
+                        credibility_bps=9_800,
+                        text=f"现金分红到账：每股 {per_share / 100:.2f} 元，按持股比例划入股东账户",
+                        true_effect_bps=0,
+                    ))
         if not postings or total > self.ledger.balance(self._company_cash):
             return
         postings.append((self._company_cash, -total))
