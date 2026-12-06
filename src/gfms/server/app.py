@@ -1395,7 +1395,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 duration_days=days,
                 effect_bps=scaled,
                 remaining_days=days,
-                intervention=forced,
+                intervention=True,
                 priced_in=True,
             ))
             target.apply_event_now(scaled, tag="news")

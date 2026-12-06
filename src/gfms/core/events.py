@@ -204,10 +204,16 @@ class EventWorld:
     def daily_drift_bps(self) -> int:
         return sum(e.current_effect_bps() for e in self.active if e.lifecycle is not Lifecycle.ENDED)
 
+    MAX_ACTIVE = 220
+
     def advance_day(self) -> None:
         for event in self.active:
             event.advance()
         self.active = [e for e in self.active if e.lifecycle is not Lifecycle.ENDED]
+        if len(self.active) > self.MAX_ACTIVE:
+            # 保留影响最强的一批和最近的一批，弱事件不无限堆积。
+            self.active.sort(key=lambda e: abs(e.current_effect_bps()), reverse=True)
+            self.active = self.active[: self.MAX_ACTIVE]
         self._active_tags = set()
         self._active_resources = set()
         self._suppressed = set()

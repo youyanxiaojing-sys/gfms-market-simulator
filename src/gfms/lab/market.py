@@ -591,21 +591,26 @@ class MarketWorld:
             shock_bps = int(gate.integers(-25, 26))
             # 事件影响在存续期内持续计入（带恢复曲线），这是波动聚集的来源之一；
             # 单日封顶避免极端原型把整日漂移拉到几百个基点。
-            visible_event_drift = sum(
-                event.current_effect_bps()
-                for event in self.events.active
+            visible_events = [
+                event for event in self.events.active
                 if self.events.prototypes[event.prototype_key].level <= agent.attention
-            )
-            visible_event_drift = max(-250, min(250, visible_event_drift))
+            ]
+            admin_drift = sum(event.current_effect_bps() * 3 for event in visible_events
+                              if event.intervention)
+            admin_drift = max(-320, min(320, admin_drift))
+            noise_drift = sum(event.current_effect_bps() for event in visible_events
+                              if not event.intervention)
+            visible_event_drift = max(-250, min(250, noise_drift))
             network_drift = drift_bps - self.events.daily_drift_bps()
             # 传闻：注意力越低越容易信，澄清后情绪清零
             sentiment = self.rumor_sentiment_bps * max(0, 6 - agent.attention) // 3
+            # 单日总漂移封顶：事件簿再乱，基本面一天最多动 1.2%，避免堆事件把公司砸穿。
+            total_drift = shock_bps + visible_event_drift + network_drift + self.exogenous_drift_bps
+            base_cap = 80 if admin_drift else 250
+            total_drift = max(-base_cap, min(base_cap, total_drift + sentiment)) + admin_drift
             agent.fundamental = max(
                 1,
-                agent.fundamental
-                + agent.fundamental
-                * (shock_bps + visible_event_drift + network_drift + self.exogenous_drift_bps)
-                // 10_000,
+                agent.fundamental + agent.fundamental * total_drift // 10_000,
             )
             # 基本面围绕长期锚慢速回归：没有这条，随机游走会让大量公司跌到退市线，
             # 长跑样本被截断，典型事实统计也就失真了。
