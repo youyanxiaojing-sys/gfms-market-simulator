@@ -764,7 +764,6 @@ function attachInfo(){
     const el = document.getElementById(id);
     if (!el) continue;
     el.setAttribute('data-tip', text);
-    el.title = text;
   }
   document.querySelectorAll('.panel-title').forEach(title => {
     const label = title.childNodes[0].textContent.trim();
@@ -782,7 +781,7 @@ function attachInfo(){
     const tip = BUTTON_INFO[text];
     if (!tip) return;
     button.setAttribute('data-tip', tip);
-    button.title = tip;
+    button.setAttribute('data-tip', tip);
   });
   document.querySelectorAll('.kpis .label').forEach(label => {
     const text = INFO[label.textContent.trim().split(' ')[0]];
