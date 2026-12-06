@@ -1483,16 +1483,19 @@ document.addEventListener('DOMContentLoaded', setupGlobalTooltip);
 const beijingFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-setInterval(() => {
+function tickClock(){
   const clock = document.getElementById('sim-clock');
   const state = window.SIM_CLOCK;
-  if (!clock || !state || !state.base) return;
-  const speed = Number((document.getElementById('auto-speed') || document.getElementById('cm-speed') || {}).value || 900);
-  const elapsed = Math.min(1000, performance.now() - state.at);
-  const moment = state.base + elapsed / 1000 * speed * 1000;
-  const text = beijingFormat.format(new Date(moment)).replace(/\//g, '-');
-  clock.textContent = '模拟 ' + text + ' ' + state.phase + '（北京时间）';
-}, 250);
+  if (clock && state && state.base) {
+    const speed = Number((document.getElementById('auto-speed') || document.getElementById('cm-speed') || {}).value || 900);
+    const elapsed = Math.min(1000, performance.now() - state.at);
+    const moment = state.base + elapsed / 1000 * speed * 1000;
+    const text = beijingFormat.format(new Date(moment)).replace(/\//g, '-');
+    clock.textContent = '模拟 ' + text + ' ' + state.phase + '（北京时间）';
+  }
+  requestAnimationFrame(tickClock);
+}
+requestAnimationFrame(tickClock);
 
 </script>
 </body>
