@@ -246,6 +246,8 @@ class MarketWorld:
         self.player_dividends = 0
         self.trades: list[Trade] = []
         self.closes: list[int] = []
+        self._secular_bps = int(self.rng.ephemeral('genesis', 'secular', stock).integers(-40, 41))
+        self._secular_level = 10_000
         self.risk = 30  # 潜在风险偏好，整数，按日自回归进化
         self._frozen: dict[int, FrozenOrder] = {}
         self._frozen_by_client: dict[str, int] = {}
@@ -605,7 +607,7 @@ class MarketWorld:
             # 传闻：注意力越低越容易信，澄清后情绪清零
             sentiment = self.rumor_sentiment_bps * max(0, 6 - agent.attention) // 3
             # 单日总漂移封顶：事件簿再乱，基本面一天最多动 1.2%，避免堆事件把公司砸穿。
-            total_drift = shock_bps + visible_event_drift + network_drift + self.exogenous_drift_bps
+            total_drift = (shock_bps + visible_event_drift + network_drift + self.exogenous_drift_bps)
             base_cap = 80 if admin_drift else 250
             total_drift = max(-base_cap, min(base_cap, total_drift + sentiment)) + admin_drift
             agent.fundamental = max(
@@ -615,6 +617,8 @@ class MarketWorld:
             # 基本面围绕长期锚慢速回归：没有这条，随机游走会让大量公司跌到退市线，
             # 长跑样本被截断，典型事实统计也就失真了。
             agent.fundamental += (FUNDAMENTAL_INITIAL - agent.fundamental) // 1_500
+            # 价值区间硬边界：防止长期单边漂移把公司砸到零或吹到天上。
+            agent.fundamental = max(6_500, min(15_000, agent.fundamental))
             if halted:
                 continue
             # 注意力随波动上升：高波动时代理更频繁地看盘下单，形成波动聚集的结构性反馈。
@@ -634,6 +638,7 @@ class MarketWorld:
                     {"agent": key, "index": index, "band": band, "day": day.isoformat()},
                 )
 
+        self._secular_level = max(4_000, min(20_000, self._secular_level + self._secular_bps))
         self.breaker_active = False
         if self.ruleset.closing_auction:
             self.scheduler.schedule(
@@ -1111,7 +1116,16 @@ class MarketWorld:
             effective = price
 
         reference = previous_close if previous_close is not None else (self.book.last_price() or FUNDAMENTAL_INITIAL)
+        peers = [item.fundamental for item in self.agents()
+                 if item.key not in self._exclude_from_auto]
+        fair = sum(peers) // max(1, len(peers))
+        fair_anchor = fair * self._secular_level // 10_000 if fair else 0
+        if fair_anchor and abs(reference - fair_anchor) * 10_000 // max(1, fair_anchor) > 3_000:
+            reference = (reference * 2 + fair_anchor) // 3
         low, high = self.ruleset.price_band(reference)
+        if (fair_anchor and side is Side.SELL
+                and effective < fair_anchor * 75 // 100):
+            return [Rejected(client_order_id, RejectReason.INVALID, ts)]
         if not low <= effective <= high:
             return [Rejected(client_order_id, RejectReason.INVALID, ts)]
 
@@ -1246,6 +1260,7 @@ class MarketWorld:
             peers = [item.fundamental for item in self.agents()
                      if item.key not in self._exclude_from_auto]
             anchor = sum(peers) // max(1, len(peers))
+            anchor = anchor * self._secular_level // 10_000
             center = anchor * (10_000 + skew_bps) // 10_000
             # 队列反应：盘口哪边厚，做市商就在哪边多挂一点，让五档形状有依据。
             bid_depth = sum(o.qty for o in self.book.open_orders()

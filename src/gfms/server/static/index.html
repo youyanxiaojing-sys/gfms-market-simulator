@@ -1664,7 +1664,16 @@ function drawKline(bars, period){
   window.onmouseup = () => { window.KLINE_DRAG = null; svg.style.cursor = 'grab'; };
   svg.onwheel = event => {
     event.preventDefault();
-    view.zoom = Math.max(0.5, Math.min(5, view.zoom * (event.deltaY > 0 ? 0.9 : 1.1)));
+    window.KLINE_DRAG = null;
+    const rect = svg.getBoundingClientRect();
+    const mx = (event.clientX - rect.left) * w / rect.width;
+    const dataX = (mx - startX) / step;          // 光标下的数据位置，缩放时保持不动
+    view.zoom = Math.max(0.5, Math.min(6, view.zoom * (event.deltaY > 0 ? 0.9 : 1.1)));
+    let nextStep = Math.max(3, Math.min(40, 12 * view.zoom));
+    const nextTotal = nextStep * bars.length;
+    const nextMinPan = nextTotal <= plotW ? 0 : plotW - nextTotal;
+    let nextPan = mx - padL - plotW + nextTotal - dataX * nextStep;
+    view.pan = Math.max(nextMinPan, Math.min(0, nextPan));
     drawKline(window.KLINE_BARS, period);
   };
 }
