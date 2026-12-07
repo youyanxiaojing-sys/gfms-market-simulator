@@ -1022,7 +1022,15 @@ function toggleAuto(force){
       const speed = Number((document.getElementById('auto-speed') || document.getElementById('cm-speed') || {}).value || 900);
       try {
         const result = await consoleApi('/api/tick', {seconds: speed});
-        if (result.busy) { if (autoTimer !== null) autoTimer = setTimeout(loop, 150); return; }
+        if (result.busy) {
+          const now = Date.now();
+          if (!window._busyRefreshAt || now - window._busyRefreshAt > 800) {
+            window._busyRefreshAt = now;
+            await refresh(true);
+          }
+          if (autoTimer !== null) autoTimer = setTimeout(loop, 120);
+          return;
+        }
         if (result.finished) {
           toggleAuto(false);
           document.getElementById('msg').textContent = '已经跑到数据末尾，自动运行已停止。';

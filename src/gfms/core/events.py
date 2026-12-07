@@ -204,7 +204,7 @@ class EventWorld:
     def daily_drift_bps(self) -> int:
         return sum(e.current_effect_bps() for e in self.active if e.lifecycle is not Lifecycle.ENDED)
 
-    MAX_ACTIVE = 220
+    MAX_ACTIVE = 120
 
     def advance_day(self) -> None:
         for event in self.active:
