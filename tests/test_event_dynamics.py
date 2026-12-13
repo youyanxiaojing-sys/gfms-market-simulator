@@ -1,10 +1,15 @@
+import hashlib
+
 import numpy as np
 
 from gfms.core.events import EventPrototype, EventWorld
 
 
 def generator_for(key, day):
-    return np.random.default_rng(hash((key, day)) % (2**32))
+    # 用 SHA-256 派生确定性种子，不用内置 hash()——后者每进程随机盐化（PYTHONHASHSEED），
+    # 跨进程结果不同，违反 I4 确定性纪律，正是本文件测试 flaky 的根源。
+    digest = hashlib.sha256(f"{key}:{day}".encode("utf-8")).digest()
+    return np.random.default_rng(int.from_bytes(digest[:4], "big"))
 
 
 def test_heavy_tail_produces_extreme_effects_sometimes() -> None:

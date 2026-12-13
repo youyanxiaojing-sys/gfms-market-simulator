@@ -37,14 +37,33 @@ def test_dividend_moves_cash_from_company_to_holders() -> None:
 
 
 def test_severe_event_halts_trading_for_the_day() -> None:
+    """只有灾难级事件才停牌。
+
+    阈值从 -350 提到 -1100，因为 -3%/-5% 这种日常大跌不该停牌——
+    停牌会让价格冻结，学生会看到"注入极端利空反而纹丝不动"。
+    真实市场也不靠停牌限跌，靠 ±10% 涨跌停板。
+    """
+    world = make_world()
+    world.events.active.append(
+        EventInstance(1, "supply_shock", 0, duration_days=2, effect_bps=-1_200, remaining_days=2)
+    )
+    before = len(world.trades)
+    world.run_day(date(2026, 3, 2))
+    assert world.halted
+    assert len(world.trades) == before
+    world.ledger.assert_invariants()
+
+
+def test_moderate_crash_does_not_halt() -> None:
+    """-4% 这种大跌不该停牌，要正常交易——这是修修明确指出的问题。"""
     world = make_world()
     world.events.active.append(
         EventInstance(1, "supply_shock", 0, duration_days=2, effect_bps=-400, remaining_days=2)
     )
     before = len(world.trades)
     world.run_day(date(2026, 3, 2))
-    assert world.halted
-    assert len(world.trades) == before
+    assert not world.halted, "-4% 就停牌，价格会冻结，学生以为按钮坏了"
+    assert len(world.trades) > before, "不停牌就该有成交"
     world.ledger.assert_invariants()
 
 

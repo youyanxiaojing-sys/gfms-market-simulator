@@ -154,7 +154,8 @@ LEVEL_THREE = (
               channels=("policy", "financing"), teaching="利率传导", conflicts=("policy_rate",)),
     prototype("inflation_surprise", "macro", 3, 16, "country", (1, 1), (-120, 90),
               "通胀数据超出预期，市场重新定价利率路径",
-              channels=("expectation", "policy"), teaching="数据意外", source="official"),
+              channels=("expectation", "policy"), teaching="数据意外", source="official",
+              conflicts=("inflation_data",)),
     prototype("fiscal_stimulus", "policy", 3, 12, "country", (30, 90), (60, 180),
               "财政刺激方案落地，总需求预期上修",
               channels=("demand", "policy"), teaching="财政政策"),
@@ -232,10 +233,11 @@ LEVEL_FIVE = (
               followups=("credit_crunch", "global_rate_shock")),
     prototype("world_recession", "macro", 5, 1, "global", (180, 720), (-400, -150),
               "全球经济同步衰退，需求端深度收缩",
-              channels=("demand",), teaching="周期转折"),
+              channels=("demand",), teaching="周期转折", conflicts=("cycle",)),
     prototype("major_war_risk", "geopolitics", 5, 1, "global", (90, 720), (-400, -180),
               "重大地缘冲突风险上升，避险资产需求激增",
-              channels=("expectation", "financing"), teaching="地缘风险"),
+              channels=("expectation", "financing"), teaching="地缘风险",
+              conflicts=("geopolitics",)),
     prototype("energy_embargo", "supply", 5, 1, "global", (60, 240), (-420, -160),
               "能源禁运全面生效，全球成本曲线重估",
               channels=("cost",), teaching="能源武器化", conflicts=("energy",)),
@@ -245,3 +247,121 @@ LEVEL_FIVE = (
 )
 
 SUPPLEMENTARY_PROTOTYPES = LEVEL_ONE + LEVEL_TWO + LEVEL_THREE + LEVEL_FOUR + LEVEL_FIVE
+
+# ─────────────────────────────────────────────────────────────────────────
+# 利好平衡包（2026-12-10 补充）。
+# 原事件库利空压倒性（三级以上几乎全是灾难：战争/危机/违约/疫情），
+# news_tone 恒 ≤0 → 市场永远阴跌（单只 AAA 60 天 -42% 的病根）。
+# 现实里股市长期上涨：经济增长是常态，好消息比坏消息略多但温和，
+# 坏消息少但剧烈（恐慌比贪婪猛）。据此补充各级利好，让期望冲击大致平衡，
+# 且利好"多而温和"、利空"少而剧烈"，符合真实市场的非对称性。
+# ─────────────────────────────────────────────────────────────────────────
+BALANCE_PROTOTYPES = (
+    # —— 一级：日常利好微事件（高频，平衡克劳德把日常微事件也做成利空偏多）——
+    # 原一级微事件利空 base 约 7560 vs 利好 4380，是 news_tone 恒负、指数阴跌的
+    # 底层来源（微事件占 news 绝对主力）。现实里日常消息利好略多（生活总体在变好），
+    # 补足利好微事件让一级期望平衡，微幅正偏。
+    prototype("order_increase", "demand", 1, 200, "company", (1, 3), (3, 12),
+              "订单小幅增加，短期营收预期改善",
+              channels=("demand",), teaching="需求微升"),
+    prototype("cost_saving", "supply", 1, 160, "company", (1, 3), (3, 8),
+              "采购成本小幅下降，利润空间略改善",
+              channels=("cost",), teaching="成本微降"),
+    prototype("smooth_logistics", "logistics", 1, 170, "region", (1, 2), (2, 8),
+              "物流顺畅，配送时效小幅提升",
+              channels=("logistics",), teaching="物流顺畅"),
+    prototype("positive_analyst", "information", 1, 120, "company", (1, 2), (4, 10),
+              "分析师小幅上调盈利预期",
+              channels=("expectation",), teaching="预期上修", source="analyst"),
+    prototype("staff_efficiency", "labor", 1, 150, "company", (1, 3), (2, 7),
+              "产线效率提升，单位产出小幅改善",
+              channels=("capacity",), teaching="效率提升"),
+
+    # —— 二级：区域/行业利好（中频，覆盖财报/订单/成本/政策等日常好消息）——
+    prototype("raw_material_drop", "supply", 2, 80, "industry", (5, 15), (40, 100),
+              "原材料价格回落，下游成本压力缓解，利润空间改善",
+              channels=("cost",), teaching="成本下降", conflicts=("commodity",)),
+    prototype("capacity_ramp", "supply", 2, 70, "company", (15, 40), (40, 90),
+              "新产线爬坡顺利，产能与交付能力提升",
+              channels=("capacity",), teaching="产能释放"),
+    prototype("export_order_win", "demand", 2, 75, "industry", (8, 20), (40, 110),
+              "海外订单集中落地，出口相关企业排产吃紧",
+              channels=("demand",), teaching="外需改善"),
+    prototype("local_subsidy", "policy", 2, 60, "region", (15, 40), (30, 80),
+              "地方产业补贴到位，企业成本与现金流改善",
+              channels=("policy", "cost"), teaching="政策扶持"),
+    prototype("product_hit", "demand", 2, 65, "company", (8, 25), (50, 130),
+              "新产品上市热销，营收与份额预期上修",
+              channels=("demand",), teaching="产品周期"),
+    prototype("logistics_improve", "logistics", 2, 70, "region", (3, 10), (30, 80),
+              "物流节点恢复畅通，配送效率与周转提升",
+              channels=("logistics",), teaching="物流改善", resources=("port",)),
+    prototype("favorable_weather", "weather", 2, 80, "region", (3, 8), (25, 70),
+              "天气条件转好，户外作业与运输恢复正常",
+              channels=("capacity",), teaching="天气改善",
+              seasonal=(90, 90, 100, 120, 130, 130, 130, 120, 110, 100, 90, 90)),
+    prototype("industry_consolidation_win", "competition", 2, 50, "industry", (15, 45), (40, 110),
+              "行业整合完成，龙头份额与议价能力提升",
+              channels=("demand",), teaching="集中度提升"),
+
+    # —— 三级：国家级利好（中低频，覆盖宏观数据/政策/重大突破）——
+    prototype("tax_cut", "policy", 3, 14, "country", (30, 90), (60, 150),
+              "减税政策落地，企业与居民负担减轻",
+              channels=("policy", "demand"), teaching="财政减税"),
+    prototype("industry_support", "policy", 3, 13, "country", (30, 120), (60, 150),
+              "重点产业扶持政策出台，需求与投资同步受益",
+              channels=("demand", "policy"), teaching="产业政策"),
+    prototype("gdp_beat", "macro", 3, 15, "country", (1, 1), (50, 130),
+              "经济增长数据超预期，总需求前景上修",
+              channels=("expectation",), teaching="数据利好", source="official"),
+    prototype("cpi_cool", "macro", 3, 16, "country", (1, 1), (40, 100),
+              "通胀数据降温，市场预期货币政策空间打开",
+              channels=("expectation", "policy"), teaching="通胀回落", source="official",
+              conflicts=("inflation_data",)),
+    prototype("jobs_strong", "macro", 3, 14, "country", (1, 1), (40, 90),
+              "就业数据强劲，居民收入与消费预期改善",
+              channels=("demand",), teaching="劳动力市场", source="official"),
+    prototype("infrastructure_invest", "policy", 3, 11, "country", (60, 180), (50, 120),
+              "大规模基建投资启动，需求端长期受益",
+              channels=("demand",), teaching="基建投资"),
+    prototype("mega_export_deal", "demand", 3, 10, "country", (10, 30), (70, 160),
+              "重大出口协议签署，外需订单大幅增加",
+              channels=("demand",), teaching="贸易利好"),
+    prototype("drug_approval", "supply", 3, 8, "company", (5, 20), (80, 180),
+              "新药获批上市，打开新的收入空间",
+              channels=("demand",), teaching="研发兑现"),
+    prototype("chip_breakthrough", "technology", 3, 6, "industry", (10, 40), (90, 180),
+              "关键芯片技术突破，行业成本曲线下移",
+              channels=("capacity",), teaching="技术突破", conflicts=("chips",)),
+    prototype("merger_complete", "competition", 3, 9, "company", (5, 15), (60, 140),
+              "并购交易完成，协同效应开始兑现",
+              channels=("expectation",), teaching="并购整合", lag=1),
+    prototype("rate_cut_cycle", "policy", 3, 12, "country", (1, 1), (80, 160),
+              "央行启动降息，融资成本与贴现率下行",
+              channels=("policy", "financing"), teaching="降息周期", conflicts=("policy_rate",)),
+
+    # —— 四级：国际利好（罕见）——
+    prototype("global_recovery", "macro", 4, 2, "global", (60, 240), (80, 180),
+              "全球经济同步复苏，贸易与需求全面回暖",
+              channels=("demand",), teaching="全球复苏", conflicts=("cycle",)),
+    prototype("peace_deal", "geopolitics", 4, 1, "global", (30, 180), (100, 220),
+              "地缘冲突达成和平协议，风险溢价回落",
+              channels=("expectation",), teaching="和平红利",
+              conflicts=("geopolitics",)),
+    prototype("trade_deal", "policy", 4, 2, "economy_zone", (60, 360), (80, 160),
+              "重大贸易协定签署，关税与壁垒下降",
+              channels=("policy", "cost"), teaching="贸易自由化", conflicts=("trade",)),
+    prototype("global_easing", "finance", 4, 3, "global", (3, 15), (70, 150),
+              "主要经济体同步宽松，全球流动性改善",
+              channels=("financing", "policy"), teaching="全球宽松"),
+
+    # —— 五级：全球利好（极罕见，技术/能源革命）——
+    prototype("tech_revolution", "technology", 5, 1, "global", (90, 720), (150, 350),
+              "颠覆性技术革命落地，全要素生产率跃升",
+              channels=("capacity",), teaching="技术革命"),
+    prototype("energy_breakthrough", "supply", 5, 1, "global", (90, 720), (120, 280),
+              "清洁能源成本大幅下降，全球成本曲线重估",
+              channels=("cost",), teaching="能源革命", conflicts=("energy",)),
+)
+
+ALL_PROTOTYPES = SUPPLEMENTARY_PROTOTYPES + BALANCE_PROTOTYPES

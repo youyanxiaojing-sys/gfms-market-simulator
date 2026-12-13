@@ -6,10 +6,9 @@ I8 单写者：所有世界状态修改都发生在服务线程里，HTTP 请求
 from __future__ import annotations
 
 import hashlib
-import hashlib
 import json
+import pickle
 import threading
-import time
 import time
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,7 +17,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from gfms.core import ruleset as rs
-from gfms.core.bars import aggregate, daily_bars
+from gfms.core.bars import Bar, aggregate, daily_bars
 from gfms.core.calendar import TradingCalendar
 from gfms.core.matching import Accepted, Cancelled, RejectReason, Rejected, Side, Trade
 from gfms.core.events import EventInstance
@@ -42,10 +41,135 @@ from gfms.content.universe import (
 )
 from gfms.content.limitations import DISCLAIMER, LIMITATIONS
 from gfms.content.presets import PRESETS, apply as apply_preset
+from gfms.content.reality import (
+    RealityProfile,
+    load_profile,
+    run_scenario,
+    save_profile,
+)
 from gfms.core.ledger import AccountType
 from gfms.core.store import Store
 from gfms.lab.snapshot import dumps, loads
-from gfms.lab.worldline import fork_line
+from gfms.lab.journal import (
+    JOURNAL_COLUMNS,
+    SimpleTrade,
+    build_journal,
+    build_roster,
+    build_timeline,
+    to_csv,
+    to_jsonl,
+)
+from gfms.lab.worldline import compare_lines  # noqa: F401  （fork_line 已被时光机存档取代，保留模块给测试用）
+import lzma
+import threading as _threading
+
+# 时光机存档要瘦身：裁掉不参与决策的历史流水，否则一天几十 MB。
+# __getstate__ 只在序列化那一刻临时挂上，序列化完立刻摘掉，不影响活对象和主存档逻辑。
+_SLIM_LOCK = _threading.Lock()
+_ORIG_GETSTATE: dict[type, object] = {}
+
+
+def _slim_ledger_getstate(self):
+    d = self.__dict__.copy()
+    journal = d.get("_journal") or []
+    if len(journal) > 2_000:
+        d["_journal"] = journal[-2_000:]
+        d["_by_key"] = {txn.idempotency_key: txn for txn in d["_journal"]}
+    return d
+
+
+def _keep_last_session(world_dict: dict, key: str, cap: int) -> None:
+    """把成交流水裁到「最后一个交易日的全部 + 更早的少量」，而不是只留最后 N 条。
+
+    为什么要按整天裁：分时图是拿成交流水按分钟聚合出来的。只留最后 300 条的话，
+    300 条可能只够覆盖当天十几分钟，画出来就是一片死平线（实测 240 根里 235 根
+    是一字线）。按整天保留，分时图永远画得完整。
+    为什么不清空更早的：定盘价、涨跌幅这些要看最近几笔，留一点当参考。
+    体积：一天成交几千笔、每笔几十字节，也就几百 KB，比一天一个完整快照便宜得多。
+    """
+    seq = world_dict.get(key)
+    if not isinstance(seq, list) or not seq:
+        return
+    if len(seq) <= cap:
+        return
+    calendar = world_dict.get("calendar")
+    last_day = None
+    try:
+        last_day = calendar.local_date(seq[-1].ts)
+    except Exception:
+        last_day = None
+    if last_day is None:
+        world_dict[key] = seq[-cap:]
+        return
+    # 从尾部往前找：同一天的全部留住，再多留一点前一天尾巴
+    cut = len(seq)
+    kept_days = 0
+    for index in range(len(seq) - 1, -1, -1):
+        try:
+            day = calendar.local_date(seq[index].ts)
+        except Exception:
+            break
+        if day != last_day:
+            if kept_days > 0:
+                cut = index + 1
+                break
+            kept_days += 1
+        cut = index
+    tail = seq[cut:]
+    if len(tail) > cap * 8:          # 极端情况兜底，别让存档爆掉
+        world_dict[key] = tail[-cap * 8:]
+    else:
+        world_dict[key] = tail
+
+
+def _slim_world_getstate(self):
+    d = self.__dict__.copy()
+    # 成交流水按「最后一个交易日整天」保留：分时图靠它聚合，
+    # 只留 N 条会画出一片死平线（详见 _keep_last_session 的说明）。
+    _keep_last_session(d, "trades", 300)
+    for attr, keep in (("causal_log", 150), ("event_history", 300)):
+        seq = d.get(attr)
+        if isinstance(seq, list) and len(seq) > keep:
+            d[attr] = seq[-keep:]
+    # 挂单的 client 映射只留还挂在盘口上的：裁光了恢复后就没法撤单。
+    book = d.get("book")
+    try:
+        active = set(book._orders) | set(book._stops)
+    except Exception:
+        active = set()
+    frozen = d.get("_frozen_client")
+    if isinstance(frozen, dict):
+        kept = {oid: cid for oid, cid in frozen.items() if oid in active}
+        d["_frozen_client"] = kept
+        d["_frozen_by_client"] = {cid: oid for oid, cid in kept.items()}
+    return d
+
+
+def slim_dumps(state) -> bytes:
+    """序列化完整终端状态，但把纯展示用的历史流水裁掉，体积约降到四成。"""
+    from gfms.core.ledger import Ledger
+    from gfms.lab.market import MarketWorld
+
+    with _SLIM_LOCK:
+        patched = []
+        for cls, fn in ((Ledger, _slim_ledger_getstate), (MarketWorld, _slim_world_getstate)):
+            had = cls.__dict__.get("__getstate__")
+            _ORIG_GETSTATE[cls] = had
+            cls.__getstate__ = fn
+            patched.append(cls)
+        try:
+            return pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL)
+        finally:
+            for cls in patched:
+                had = _ORIG_GETSTATE.pop(cls, None)
+                if had is None:
+                    try:
+                        delattr(cls, "__getstate__")
+                    except AttributeError:
+                        pass
+                else:
+                    cls.__getstate__ = had
+from gfms.content.crowd_names import crowd_alias, role_of
 from gfms.core.news import visible
 from gfms.core.review import PlayerTrade, review
 from gfms.lab.market import MarketWorld
@@ -72,16 +196,109 @@ APP_VERSION = _build_id()
 
 DEFAULT_PORT = 8765
 MARKETS = UNIVERSE_MARKETS
+
+# 落盘和「彻底重置」必须互斥。
+# 踩过的坑：重置时先把库清空、再装上第 0 天的新世界，可这个请求之前那个请求
+# 还卡在 _do_POST 收尾的那句 _save_state()，它拿着旧世界（第 188 天）往刚清空的
+# 库里又写了一份——清了个寂寞。用一把模块级锁把「写盘」和「清库」串起来，
+# 再给旧世界打上死亡标记，让它后面的写盘直接作废。
+_STATE_LOCK = threading.RLock()
 STOCK_OPTIONS = "".join(
     f'<option value="{market}:{stock}">{COMPANY_NAMES.get(stock, stock)}（{stock}）</option>'
     for market, stocks in MARKETS.items() for stock in stocks
 )
+
+# 复盘包里的说明书：学生拿到一堆 CSV，第一眼得知道每列是干什么的。
+_README = """GFMS 模拟世界复盘包
+市场：{market}　股票：{stock}（{name}）
+这一局：{days} 个交易日、{trades} 笔成交、{crowd} 个散户
+
+包里四张表：
+
+1) {market}-{stock}-成交明细.csv
+   一行一笔成交。谁卖给谁、什么价、多少量、成交金额，
+   买卖双方当时的身份和画像，成交后各自还剩多少股、多少钱，
+   那天的涨跌幅、当天的新闻和事件，以及如果这一笔是玩家做的，
+   玩家当时的持股、现金和累计收益。
+   —— 想看"某个散户为什么这么干、干完赚没赚"，在这张表里筛他的编号，按时间往下读。
+
+2) {market}-{stock}-散户名录.csv
+   每个散户一行：编号、画像、风格、风险档位、行业信心、
+   初始持股、当前持股、当前现金、累计买卖、加权买入成本、已实现盈亏、成交笔数。
+   —— 想知道"这个市场里谁是真高手、谁是韭菜"，按已实现盈亏排序。
+
+3) {market}-{stock}-逐日时间线.csv
+   每个交易日一行：开高低收、涨跌幅、成交量、振幅，以及那天出了什么新闻、什么事件。
+   —— 想复盘"这天为什么跌"，先看这张表，再回成交明细里查那天的成交。
+
+4) {market}-{stock}-成交明细.jsonl
+   和第 1 张表内容一样，但是 JSON Lines 格式，一行一个完整对象。
+   —— 直接读进程序做统计，或者当训练数据用。
+
+散户编号规则：
+   每 26 个一组，A1…A26，然后 B1…B26，以此类推。
+   同一个种子下，编号永远对应同一批人，所以这次复盘里 A7 是"激进·追涨杀跌"，
+   下次同一个种子他还是他。
+
+关于「数据完整」这一列：
+   逐日时间线里有一个「数据完整」列。写「完整」的天，成交明细是全的；
+   写「缺成交明细」的天，只有收盘价（从 K 线补的），没有逐笔成交。
+   出现这种情况只有一个原因：这个功能加上之前跑过的日子，成交没有被记下来，
+   补不回来了。以后跑的每一天都会是完整的。
+
+几个提醒：
+   · 金额单位是元，价格两位小数，数量是股。
+   · "画像"里的三个词是：风险档位（保守/成长/激进）、交易风格（追涨杀跌/逆势抄底/
+     看基本面/跟风从众/随机乱打/一惊一乍/逆跌加仓）、对行业的了解程度（懂这行/略懂/外行）。
+   · 当日新闻里的正负号是这条新闻对市场的真实影响，学生在界面上看不到这个数，
+     事后复盘才有，专门给事后分析用。
+"""
 
 
 class Terminal:
     def __init__(self, seed: int = 20_261_202, days: int = 120, store: Store | None = None,
                  crowd_size: int = 2_000) -> None:
         self._tick_lock = threading.Lock()
+        self.store = store
+        self.world_id = 1
+        # 记下构造参数：彻底重置时要照原样重建一个全新世界。
+        self.seed = seed
+        self.crowd_size = crowd_size
+        self._days_arg = days
+        # 时光倒流后的回放标记：为真时推进直接装下一天的存档（逐位重现原来的走势）；
+        # 玩家一旦下单、加息、丢事件，就清掉标记，改为从当下重新计算。
+        self._rewinding = False
+        self._trade_marks: dict[tuple[str, str], int] = {}
+        self.seen: dict[str, dict[str, Any]] = {}
+        # 恢复上次会话：学习者关掉再打开，世界、持仓、任务、挑战进度接着跑，
+        # 而不是从头开始（P0 教学连续性——否则跨多次的学习和一学期比赛会被清零）。
+        if store is not None:
+            store.create_world(self.world_id, seed, "CN", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            saved = store.load_terminal_state()
+            if saved is not None:
+                try:
+                    self._restore_state(saved, days)
+                    self.auth_enabled = False
+                    self.users = UserStore()
+                    self.seen_teacher = False
+                    return
+                except Exception as exc:
+                    # 恢复失败绝不能静默回退——那样下一次保存就会把好存档覆盖掉，
+                    # 玩家的全部进度彻底蒸发（这个坑真踩过一次）。
+                    # 这里先把装不回来的存档另存一份，再退回全新启动。
+                    self._rescue_note = ""
+                    try:
+                        import time as _time
+
+                        keep = Path(store.path).parent / "backups" / (
+                            "装不回来的存档-" + _time.strftime("%Y%m%d-%H%M%S") + ".bin")
+                        keep.parent.mkdir(parents=True, exist_ok=True)
+                        keep.write_bytes(saved)
+                        self._rescue_note = f"旧存档已另存为 data\\backups\\{keep.name}"
+                    except Exception:
+                        self._rescue_note = "旧存档另存也失败了"
+                    print(f"[GFMS] 从存档恢复失败（{type(exc).__name__}: {exc}），"
+                          f"{self._rescue_note}，改为全新启动。")
         self.markets: dict[str, StockMarket] = {}
         for offset, (market_key, stocks) in enumerate(MARKETS.items()):
             meta = MARKET_META[market_key]
@@ -104,6 +321,9 @@ class Terminal:
                 float_ratios=float_ratios_for(market_key),
                 crowd_size=crowd_size,
                 crowd_activation_bps=1_500,
+                # 初始现金与持仓价值大致匹配（约 2 倍），代理有钱抄底、有货可卖，
+                # 否则现金很快耗尽、交易枯竭、价格钉死，空仓看盘就是“整天平盘 + 一路阴跌”。
+                cash_per_agent=2_000_000_000,
             )
         self.cn = self.markets["CN"]
         self.us = self.markets["US"].worlds["USX"]
@@ -118,11 +338,6 @@ class Terminal:
         self.multi.fx.set_rate("USD", "JPY", 15_000_000)
         self.multi.fx.set_rate("USD", "EUR", 900_000)
 
-        self.store = store
-        self.world_id = 1
-        self.seen: dict[str, dict[str, Any]] = {}
-        if store is not None:
-            store.create_world(self.world_id, seed, "CN", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         self.initial_equity: dict[str, int] = {}
         for key in self.multi.keys():
             world = self.multi.markets[key].market
@@ -149,6 +364,18 @@ class Terminal:
         self.cn.set_region_exposure("flood", {"AAA": 40, "BBB": 100, "CCC": 20})
         self.days = self.cn.worlds["AAA"].trading_dates(days)
         self.cursor = 0
+        # 挑战模式：开始后清空持仓、重置资金，记录目标收益/天数，逐日判定。
+        self.challenge: dict[str, Any] | None = None
+
+        # 开局也存一份「第 0 天」存档。
+        # 少了这一份，就永远倒不回"什么都没发生"的那一刻；
+        # 有了它，时光倒流才真正覆盖「从开天辟地到现在」每一天。
+        # （恢复成功的分支已经在上面 return 了，走到这里一定是新开的世界。）
+        if self.store is not None:
+            try:
+                self._save_state()
+            except Exception:
+                pass
 
     # ---------- 查询 ----------
 
@@ -174,7 +401,11 @@ class Terminal:
             bucket = bids if order.side is Side.BUY else asks
             bucket[order.price] = bucket.get(order.price, 0) + order.qty
         trades = [
-            {"id": t.trade_id, "price": t.price, "qty": t.qty, "ts": t.ts}
+            {"id": t.trade_id, "price": t.price, "qty": t.qty, "ts": t.ts,
+             # 买卖双方用编号露出来（散户显示成 A1、B12 这种），
+             # 学生才能在"最近成交"里跟着某个散户往下看。
+             "buyer": crowd_alias(t.buyer), "buyer_role": role_of(t.buyer),
+             "seller": crowd_alias(t.seller), "seller_role": role_of(t.seller)}
             for t in world.trades[-20:][::-1]
         ]
         cny = self.multi.markets["CN:AAA"].market
@@ -249,7 +480,10 @@ class Terminal:
             },
             "trades": trades,
             "news": [
-                {"day": d.publish_day, "text": d.text, "source": d.source.value, "credibility": d.credibility_bps}
+                {"day": d.publish_day, "text": d.text, "source": d.source.value, "credibility": d.credibility_bps,
+                 # 事件新闻(event_id>0)暴露对市场的影响基点，让学习者看到"这条新闻砸了多少"；
+                 # 宏观数据/财报(event_id<0)的 effect 语义是"数据绝对值/意外"，不当作市场影响展示。
+                 "effect_bps": d.true_effect_bps if d.event_id > 0 else None}
                 for d in visible(world.news, self.cursor)[-10:][::-1]
             ],
             "limit_state": world.limit_state(),
@@ -262,7 +496,34 @@ class Terminal:
                 "securities": world.security_total(),
                 "fees": world.fee_balance(),
             },
+            # 世界观经济数据：让学习者随时有"这个架空世界现在是什么经济状况"的概念，
+            # 就像现实世界查到的 CPI、利率、失业率。published 用公布值（I6 信息不穿越，
+            # 玩家只能看到已公布的），market 是随时可查的市场价格。
+            "economy": {
+                "published": {
+                    "policy_rate": world.macro.visible("policy_rate", world._day_index),
+                    "cpi": world.macro.visible("cpi", world._day_index),
+                    "gdp": world.macro.visible("gdp", world._day_index),
+                    "unemployment": world.macro.visible("unemployment", world._day_index),
+                    # PMI 底层用 business_confidence（100 中性），映射到现实的 50 荣枯线语义。
+                    "pmi": self._pmi_index(world),
+                },
+                "market": {
+                    "bond_yield": world.bond.yield_bps,
+                    "gold": world.gold.price_cents,
+                    "fx_index": world.macro.state.fx_index,
+                    "oil_price": getattr(world.macro.state, "oil_price_bps", 10_000),
+                },
+            },
         }
+
+    @staticmethod
+    def _pmi_index(world) -> int | None:
+        """把 business_confidence 公布值（100 中性、20–180）映射到 PMI 的 50 荣枯线语义。"""
+        raw = world.macro.visible("pmi", world._day_index)
+        if raw is None:
+            return None
+        return 50 + (raw - 100) // 2
 
     def watchlist_state(self) -> dict[str, Any]:
         return {"items": list(self.watchlist), "alerts": list(self.alerts), "triggered": list(self.triggered)}
@@ -509,7 +770,8 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             return {"ok": True, "date": date_str, "items": []}
         day_index = days.index(target)
         items = [
-            {"text": item.text, "source": item.source.value, "credibility": item.credibility_bps}
+            {"text": item.text, "source": item.source.value, "credibility": item.credibility_bps,
+             "effect_bps": item.true_effect_bps if item.event_id > 0 else None}
             for item in world.news
             if item.publish_day == day_index
         ]
@@ -641,7 +903,8 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             return moment.strftime("%m-%d")
         return moment.strftime("%H:%M")
 
-    def bars(self, market: str, stock: str, period: str = "day", adjust: str = "none") -> dict[str, Any]:
+    def bars(self, market: str, stock: str, period: str = "day", adjust: str = "none",
+             legacy: bool = False) -> dict[str, Any]:
         key = self.key(market, stock)
         if key is None:
             return {"ok": False, "message": "没有这个市场或股票"}
@@ -650,7 +913,29 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                    "5m": 300_000, "15m": 900_000, "60m": 3_600_000}
         if period in periods:
             step = periods[period]
-            raw = aggregate(world.trades, step)
+            # 分时图只画最近这一个交易日的成交。
+            # 以前是拿整份成交流水聚合再截最后 240 根，倒流装回来的世界只剩
+            # 几百笔旧成交，于是从几天前一路填平线到今天——图上 240 根里 235 根
+            # 是一字线，看着就是"走势卡死了"。只取当天，图才对得上今天的盘中。
+            today = None
+            try:
+                today = world.calendar.local_date(world.clock.now_ms)
+            except Exception:
+                today = None
+            session_trades = world.trades
+            if today is not None:
+                trimmed = []
+                for trade in reversed(world.trades):
+                    try:
+                        if world.calendar.local_date(trade.ts) != today:
+                            break
+                    except Exception:
+                        break
+                    trimmed.append(trade)
+                if trimmed:
+                    trimmed.reverse()
+                    session_trades = trimmed
+            raw = aggregate(session_trades, step)
             if raw:
                 # 从开盘补到最近一个时刻：没成交的分钟沿用上一价，
                 # 这样 K 线是连续的时间轴，而不是“有几笔成交才画几根”。
@@ -672,7 +957,45 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 raw = filled
             bars = raw[-240:]
         else:
-            daily = daily_bars(world.trades, world.calendar)
+            # 日线优先用 world 自己记的 daily_ohlcv。
+
+            # 为什么不用 world.trades 现场聚合：内存成交流水在存档里会被裁到 300 条，
+            # 倒流装回来的世界成交不全，重建出来就只剩最近几根柱子——早期 K 线凭空消失。
+            # daily_ohlcv 是每天收盘固定追加一行，一天都不丢，倒流装回来照样完整。
+            ohlcv = None if legacy else getattr(world, "daily_ohlcv", None)
+            if isinstance(ohlcv, list) and ohlcv:
+                daily = []
+                for row in ohlcv:
+                    try:
+                        day_str, o, h, l, c, v, cnt = row
+                        start_ms = world.calendar.open_ms(date.fromisoformat(str(day_str)))
+                    except Exception:
+                        continue
+                    daily.append(Bar(start_ms, int(o), int(h), int(l), int(c), int(v), int(cnt)))
+            else:
+                # 老存档（这份日线还没上线之前存的）没有 daily_ohlcv。
+                # 不能直接退回按成交聚合——存档里成交被裁到 300 条，
+                # 聚合出来只剩最近几根，早期柱子凭空消失，看着就像"倒流后 K 线变样"。
+                # 所以用 world.closes 一天一根兜底：柱数、收盘价都是真的，
+                # 内存成交还能算出来的那几天，再把影线换成真实值。
+                real = {world.calendar.local_date(b.start_ms).isoformat(): b
+                        for b in daily_bars(world.trades, world.calendar)}
+                closes_all = getattr(world, "closes", None)
+                daily = []
+                if isinstance(closes_all, list) and closes_all:
+                    for index, close_px in enumerate(closes_all):
+                        if index >= len(self.days):
+                            break
+                        today = self.days[index]
+                        found = real.get(today.isoformat())
+                        if found is not None:
+                            daily.append(found)
+                        else:
+                            start_ms = world.calendar.open_ms(today)
+                            daily.append(Bar(start_ms, int(close_px), int(close_px),
+                                             int(close_px), int(close_px), 0, 0))
+                else:
+                    daily = list(real.values())
             if period in ("month", "quarter", "year") and daily:
                 def bucket(bar):
                     moment = world.calendar.local_date(bar.start_ms)
@@ -822,6 +1145,30 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         self._audit({"kind": "time", "action": action, "day": self.cursor})
         return {"ok": True, "message": f"时间控制：{action}"}
 
+    def _world_at_day(self, key: str, day: int):
+        """取某个市场/股票在"第 day 个交易日收盘"那一刻的世界对象。
+
+        两条来源：
+          1. 历史快照（snapshots 表）——老机制，只有最近几天才有；
+          2. 时光机存档（history 表）——每个交易日都有，存的是整个终端状态。
+        第 2 种是主力：快照裁到只剩三天后，不靠它就回不到早期。
+        """
+        market, stock = key.split(":", 1)
+        if self.store is not None and day < self.cursor:
+            try:
+                _, payload, _ = self.store.load_snapshot(1, day)
+                return loads(payload)
+            except KeyError:
+                pass
+            raw = self.store.load_history(day)
+            if raw is not None:
+                data = self._unpack_history(raw)
+                if data is not None:
+                    import pickle as _pickle
+                    state = _pickle.loads(data)
+                    return state["markets"][market].worlds[stock]
+        return None
+
     def admin_fork(self, payload: dict[str, Any]) -> dict[str, Any]:
         key = self.key(str(payload.get("market", "CN")), str(payload.get("stock", "AAA")))
         if key is None:
@@ -829,11 +1176,14 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         day = int(payload.get("day", self.cursor))
         preset = payload.get("preset") or None
         world = self.multi.markets[key].market
-        if self.store is not None and day < self.cursor:
-            try:
-                child = fork_line(self.store, 1, day, self.next_fork_id, preset=preset)
-            except KeyError as exc:
-                return {"ok": False, "message": str(exc)}
+        if day < self.cursor:
+            source = self._world_at_day(key, day)
+            if source is None:
+                return {"ok": False,
+                        "message": f"第 {day} 天没有存档，换一个有的日子（可以在「时光倒流」里看有哪些天）"}
+            child = loads(dumps(source))
+            if preset:
+                apply_preset(child, str(preset))
         else:
             child = loads(dumps(world))
             if preset:
@@ -852,6 +1202,128 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         self.next_fork_id += 1
         self._audit({"kind": "fork", "day": day, "preset": preset})
         return {"ok": True, "message": f"已分叉世界线 #{self.next_fork_id - 1}", "fork": self.forks[-1]}
+
+    def history_list(self) -> dict[str, Any]:
+        """时光机的"可回退日期"清单：哪些天有存档、各占多大、总共多少。
+
+        每个交易日都留一份，跑到第 1 万天也不会删任何一天——
+        只有「彻底重置」才清空。所以这里顺带把磁盘余量报出来，
+        免得跑着跑着盘满了才发现。
+        """
+        if self.store is None:
+            return {"ok": True, "days": [], "count": 0, "bytes": 0,
+                    "note": "这个模式没有存档，用不了时光倒流。"}
+        rows = self.store.list_history()
+        days = [{"day": d, "kb": round(n / 1024), "saved_at": t} for d, n, t in rows]
+        count, total = self.store.history_stats()
+        # 平均每天占多少 → 还能装多少天
+        per_day = int(total / count) if count else 0
+        free_bytes = None
+        days_left = None
+        try:
+            import shutil
+
+            free_bytes = shutil.disk_usage(str(self.store.path)).free
+            if per_day > 0:
+                days_left = int(free_bytes * 0.8 // per_day)   # 只用八成，留余量
+        except Exception:
+            pass
+        return {"ok": True, "current": self.cursor, "days": days,
+                "count": count, "bytes": total, "per_day": per_day,
+                "free_bytes": free_bytes, "days_left": days_left,
+                "note": "每个交易日收盘都会自动存一份，一天都不删；"
+                        "只有彻底重置才会清空。点某一天就倒流回去，"
+                        "不插手就是原来的走势，一动手后面就分叉。"}
+
+    def build_rewind(self, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        """时光倒流：把整个世界退回过去某个交易日，从那一刻重新开始。
+
+        为什么"不做任何改变，走势还一模一样"：每个交易日收盘都会把整个世界的
+        状态存一份（账本余额、订单簿、随机流、事件、K 线全在里面）。
+        退回去有两个阶段：
+          1. 把那份存档原样装回来——K 线、盘口、持仓和当时逐位相同；
+          2. 之后每往前推一天，直接装上那一天原来的存档，所以走势一模一样，
+             不靠重新计算（重算会因为引擎内部的延迟队列而出现细微偏差）。
+        玩家一旦下单、加息、丢事件，回放标记立刻取消，后面就按新状态重算——
+        这正是"你一动手，后面就另走一条路"。
+
+        返回 (结果消息, 是否成功)。
+        """
+        try:
+            day = int(payload.get("day", -1))
+        except (TypeError, ValueError):
+            return {"ok": False, "message": "要指定回到第几个交易日"}, False
+        if day < 0:
+            return {"ok": False, "message": "要指定回到第几个交易日"}, False
+        if self.store is None:
+            return {"ok": False, "message": "这个模式没有存档，倒流用不了"}, False
+        if self._intraday_in_progress():
+            return {"ok": False, "message": "当天还在盘中，先推进到收盘再倒流"}, False
+
+        # 走过的历史里任何一天都能去，不只是"往回"。
+        # 因为每天的存档都留着，从第 200 天回到第 5 天看完，再跳回第 200 天
+        # 应该也行——只要没跨过"走到过的最远那天"。
+        # 绝不允许跳到还没走过的未来：存档里没有，跳过去就是凭空捏造。
+        rows = self.store.list_history()
+        if not rows:
+            return {"ok": False, "message": "这个模式还没有任何存档"}, False
+        farthest = max(int(r[0]) for r in rows)
+        if day > farthest:
+            return {"ok": False,
+                    "message": f"第 {day} 天还没走过，跳不过去。"
+                               f"最远只到第 {farthest} 个交易日。"}, False
+        if day == self.cursor:
+            return {"ok": False,
+                    "message": f"现在就在第 {self.cursor} 个交易日，不用跳。"}, False
+        raw = self.store.load_history(day)
+        if raw is None:
+            return {"ok": False, "message": f"第 {day} 天没有存档，换一个有的日子"}, False
+
+        data = self._unpack_history(raw)
+        if data is None:
+            return {"ok": False, "message": f"第 {day} 天的存档读不出来"}, False
+
+        before = self.cursor
+        try:
+            self._restore_state(data, self._days_arg)
+        except Exception as exc:
+            return {"ok": False, "message": f"第 {day} 天的存档装不回来：{exc}"}, False
+        self._rewinding = True
+        direction = "倒流到" if day < before else "跳到"
+        return {"ok": True, "day": self.cursor, "from_day": before, "replaying": True,
+                "message": f"已{direction}第 {day} 个交易日（从第 {before} 天）。"
+                           f"往后推进就是原来那条路，看到的一模一样；"
+                           f"你一下单或者一动政策，就从那一刻另走一条。"}, True
+
+    @staticmethod
+    def _unpack_history(raw: bytes) -> bytes | None:
+        try:
+            return lzma.decompress(raw)
+        except lzma.LZMAError:
+            return raw            # 兼容没压缩过的旧存档
+        except Exception:
+            return None
+
+    def _replay_next_day(self) -> bool:
+        """回放模式下往前一天：直接装那一天的原存档，逐位重现。"""
+        if not getattr(self, "_rewinding", False) or self.store is None:
+            return False
+        raw = self.store.load_history(self.cursor + 1)
+        if raw is None:
+            # 回放到存档末尾了，剩下的只能真算
+            self._rewinding = False
+            return False
+        data = self._unpack_history(raw)
+        if data is None:
+            self._rewinding = False
+            return False
+        try:
+            self._restore_state(data, self._days_arg)
+        except Exception:
+            self._rewinding = False
+            return False
+        self._rewinding = True
+        return True
 
     def admin_preset(self, payload: dict[str, Any]) -> dict[str, Any]:
         key = self.key(str(payload.get("market", "CN")), str(payload.get("stock", "AAA")))
@@ -877,6 +1349,12 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 world.event_rate_pct = max(0, min(300, int(payload["event_rate_pct"])))
             if "mm_spread_pct" in payload:
                 world.mm_spread_pct = max(25, min(400, int(payload["mm_spread_pct"])))
+            # 市场规模：散户总数与活跃度，运行时调整立即生效（下次开盘按新规模激活）。
+            if "crowd_size" in payload:
+                world.crowd_size = max(0, min(10_000, int(payload["crowd_size"])))
+                world.crowd_account_cap = max(200, min(500, world.crowd_size))
+            if "crowd_activation_bps" in payload:
+                world.crowd_activation_bps = max(0, min(5_000, int(payload["crowd_activation_bps"])))
             self._audit({"kind": "params", "market": key, "day": self.cursor})
         return {
             "ok": True,
@@ -886,6 +1364,8 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 "maintenance_bonus": world.maintenance_bonus,
                 "event_rate_pct": world.event_rate_pct,
                 "mm_spread_pct": world.mm_spread_pct,
+                "crowd_size": world.crowd_size,
+                "crowd_activation_bps": world.crowd_activation_bps,
             },
         }
 
@@ -969,6 +1449,371 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
                 "wallets": {"CNY": self.cn.worlds["AAA"].ledger.balance(self.cn.worlds["AAA"].agent(PLAYER).cash_available),
                             "USD": self.us.ledger.balance(self.us.agent(PLAYER).cash_available)}}
 
+    def tasks(self) -> dict[str, Any]:
+        """任务进度：收集玩家行为（买卖/持仓/行业/收益/天数），判定每个任务状态。
+
+        主线按 order 顺序解锁（前置任务完成才解锁），挑战/支线独立判定。
+        状态：locked 未解锁 / active 进行中 / done 已完成。
+        """
+        from gfms.content.tasks import TASKS
+        cursor = self.cursor
+        buy_count = 0
+        sell_count = 0
+        holdings: dict[str, int] = {}
+        # 主动买入过的行业（不算初始种子持仓——玩家开局自带一点仓位，
+        # 若按"当前持仓"判分散度，开局就满仓 8 个行业，"学会分散"直接完成）。
+        bought_industries: set[str] = set()
+        us_active = False  # 在 US 市场主动交易过（买或卖）
+        has_news = False
+        for market_key, market in self.markets.items():
+            for stock, world in market.worlds.items():
+                holder = world.agent(PLAYER)
+                shares = (world.ledger.balance(holder.sec_available)
+                          + world.ledger.balance(holder.sec_pending)
+                          + world.ledger.balance(holder.sec_frozen))
+                if shares > 0:
+                    holdings[stock] = shares
+                for trade in world.trades:
+                    if trade.buyer == PLAYER:
+                        buy_count += 1
+                        bought_industries.add(market.industries.get(stock, "综合"))
+                        if market_key == "US":
+                            us_active = True
+                    if trade.seller == PLAYER:
+                        sell_count += 1
+                        if market_key == "US":
+                            us_active = True
+                if len(world.news) > 0:
+                    has_news = True
+        # 收益：用 CN 主市场（玩家默认交易场）的累计收益率。
+        cn_world = self.cn.worlds[MARKETS["CN"][0]]
+        pnl_bps = self._metrics(cn_world)["pnl_bps"]
+
+        conditions = {
+            "observe_kline": cursor >= 3,
+            "first_buy": buy_count >= 1,
+            "watch_pnl": buy_count >= 1 and cursor >= 5,
+            "first_sell": sell_count >= 1,
+            "meet_event": cursor >= 10 and has_news,
+            "read_macro": cursor >= 20,
+            "diversify": len(bought_industries) >= 2,
+            "profit_5": pnl_bps >= 500,
+            "profit_10": pnl_bps >= 1000,
+            "active_trader": buy_count + sell_count >= 5,
+            "read_volume": cursor >= 10,
+            "multi_market": us_active,
+            "observe_event_chain": cursor >= 15 and has_news,
+        }
+        done = {task.key for task in TASKS if conditions.get(task.key, False)}
+        kind_order = {"main": 0, "challenge": 1, "side": 2}
+        tasks_out = []
+        for task in sorted(TASKS, key=lambda t: (kind_order[t.kind], t.order)):
+            unlocked = all(req in done for req in task.requires)
+            status = "done" if task.key in done else ("active" if unlocked else "locked")
+            tasks_out.append({
+                "key": task.key, "kind": task.kind, "name": task.name,
+                "desc": task.desc, "goal": task.goal, "tip": task.tip,
+                "order": task.order, "requires": list(task.requires), "status": status,
+            })
+        return {
+            "ok": True,
+            "cursor": cursor,
+            "progress": {
+                "buy": buy_count, "sell": sell_count,
+                "holdings": len(holdings), "industries": len(bought_industries),
+                "pnl_bps": pnl_bps,
+            },
+            "tasks": tasks_out,
+        }
+
+    def challenge_start(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """挑战模式：清空玩家所有持仓、把现金重置到指定初始资金，设定收益目标与天数。
+
+        判定口径与 pnl 一致：只算 CN 主市场（玩家默认交易场）的现金 + 持仓市值。
+        目标收益在 N 个交易日内达成即成功，超时未达即失败。
+        """
+        target_pct = float(payload.get("target_return_pct", 10.0))
+        days = int(payload.get("days", 20))
+        capital = int(payload.get("capital", 100_000_000))  # 默认 100 万（本币最小单位）
+        if days < 1:
+            return {"ok": False, "message": "目标天数必须大于零"}
+        if capital < 1_000_000:
+            return {"ok": False, "message": "初始资金至少 1 万元"}
+        # 1. 归零所有市场所有股票的持仓（含待交收与冻结），转回发行账户。
+        for market_key, market in self.markets.items():
+            for stock, world in market.worlds.items():
+                agent = world.agent(PLAYER)
+                for acct in (agent.sec_available, agent.sec_pending, agent.sec_frozen):
+                    bal = world.ledger.balance(acct)
+                    if bal > 0:
+                        world.ledger.post(
+                            "challenge_reset",
+                            [(acct, -bal), (world._issuer, bal)],
+                            sim_ms=max(1, world.clock.now_ms),
+                            cause="挑战模式：清空持仓",
+                            idempotency_key=f"challenge:{market_key}:{stock}:sec:{self.cursor}:{len(self.audit)}",
+                        )
+        # 2. 重置现金：CN 主市场 = capital，其余市场归零（挑战聚焦单一市场，目标清晰）。
+        for market_key, market in self.markets.items():
+            first_world = market.worlds[MARKETS[market_key][0]]
+            agent = first_world.agent(PLAYER)
+            cur = first_world.ledger.balance(agent.cash_available)
+            target_cash = capital if market_key == "CN" else 0
+            delta = target_cash - cur
+            if delta != 0:
+                first_world.ledger.post(
+                    "challenge_cash",
+                    [(first_world._central, -delta), (agent.cash_available, delta)],
+                    sim_ms=max(1, first_world.clock.now_ms),
+                    cause="挑战模式：重置现金",
+                    idempotency_key=f"challenge:{market_key}:cash:{self.cursor}:{len(self.audit)}",
+                )
+        # 3. 重置收益基准（initial_equity），让 pnl 从挑战资金算起。
+        for key in self.multi.keys():
+            self.initial_equity[key] = capital if key.startswith("CN:") else 0
+        self.challenge = {
+            "target_return_pct": target_pct,
+            "days": days,
+            "capital": capital,
+            "start_cursor": self.cursor,
+            "start_date": self.days[min(self.cursor, len(self.days) - 1)].isoformat(),
+        }
+        self._audit({"kind": "challenge_start", "target": target_pct, "days": days,
+                     "capital": capital, "day": self.cursor})
+        return {"ok": True, "message": f"挑战开始：{capital / 100:.0f} 元本金，{days} 个交易日内收益达到 {target_pct:+.1f}%",
+                "challenge": self.challenge}
+
+    def challenge_status(self) -> dict[str, Any]:
+        """挑战进度：已过天数、当前收益、是否达成/失败。
+
+        equity = CN 主市场玩家现金 + CN 全部股票的持仓市值（不只 AAA），
+        否则玩家买 BBB~HHH 时收益被漏算。
+        """
+        if not self.challenge:
+            return {"ok": True, "active": False}
+        ch = self.challenge
+        elapsed = self.cursor - ch["start_cursor"]
+        # CN 市场全部持仓市值 + 共享现金
+        total_value = 0
+        for stock, world in self.cn.worlds.items():
+            agent = world.agent(PLAYER)
+            price = world.book.last_price() or 10_000
+            shares = (world.ledger.balance(agent.sec_available)
+                      + world.ledger.balance(agent.sec_pending)
+                      + world.ledger.balance(agent.sec_frozen))
+            total_value += shares * price
+        first_world = self.cn.worlds[MARKETS["CN"][0]]
+        cash = first_world.ledger.balance(first_world.agent(PLAYER).cash_available)
+        equity = total_value + cash
+        ret_pct = round((equity - ch["capital"]) * 10000 / ch["capital"] / 100, 2)
+        if ret_pct >= ch["target_return_pct"]:
+            status = "success"
+        elif elapsed >= ch["days"]:
+            status = "failed"
+        else:
+            status = "in_progress"
+        return {
+            "ok": True, "active": True,
+            "challenge": {**ch, "elapsed": elapsed, "remaining": max(0, ch["days"] - elapsed),
+                          "current_return_pct": ret_pct, "status": status},
+            "progress": {"elapsed": elapsed, "days": ch["days"], "current_return_pct": ret_pct,
+                         "target_return_pct": ch["target_return_pct"], "status": status},
+        }
+
+    def challenge_reset(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """退出/中止当前挑战：清除挑战状态，保留玩家当前持仓与资金（不清仓、不重置资金）。
+
+        与 challenge_start 不同——start 是"清仓+重置资金"进入挑战，reset 是"中途退出"，
+        只移除挑战标记，玩家账户原样保留，回到自由交易状态。
+        """
+        if not self.challenge:
+            return {"ok": True, "message": "当前没有进行中的挑战"}
+        self.challenge = None
+        self._audit({"kind": "challenge_reset", "day": self.cursor})
+        return {"ok": True, "message": "已退出挑战模式，账户保留当前持仓与资金，可自由交易"}
+
+    # ---------- 持久化（P0：重启进度清零） ----------
+
+    def _state_payload(self) -> dict[str, Any]:
+        """可 pickle 的完整终端状态：4 个市场（含随机流/账本/订单簿/事件簿）+ 玩家侧状态。"""
+        return {
+            "markets": self.markets,
+            "cursor": self.cursor,
+            "challenge": self.challenge,
+            "watchlist": self.watchlist,
+            "alerts": self.alerts,
+            "triggered": self.triggered,
+            "audit": self.audit,
+            "initial_equity": self.initial_equity,
+            "forks": self.forks,
+            "next_fork_id": self.next_fork_id,
+            "paused": self.paused,
+            "speed": self.speed,
+            "classroom_mode": self.classroom_mode,
+            "_adjust_accounts": getattr(self, "_adjust_accounts", {}),
+            "teacher_key": getattr(self, "teacher_key", "teacher"),
+            "_rewinding": getattr(self, "_rewinding", False),
+        }
+
+    def _compact_ledgers(self) -> int:
+        """裁剪各市场共享账本的早期分录，防止状态快照无限变大。
+
+        4 个市场各有一本共享账本（CN 的 8 只股票共用一本），按对象去重后裁一次。
+        余额与单元合计不受影响，账本自检照常。
+        """
+        seen: set[int] = set()
+        dropped = 0
+        for market in getattr(self, "markets", {}).values():
+            for world in getattr(market, "worlds", {}).values():
+                ledger = getattr(world, "ledger", None)
+                if ledger is None or id(ledger) in seen:
+                    continue
+                seen.add(id(ledger))
+                try:
+                    dropped += ledger.compact(8_000)
+                except Exception:
+                    pass
+        return dropped
+
+    def _flush_trades(self) -> None:
+        """把内存里新增的成交追加进成交总账，供完整复盘用。
+
+        内存里的 world.trades 会被状态快照的瘦身裁掉（只留最近几百笔），
+        所以复盘要读全量，必须靠这张只增不改的表。
+        """
+        if self.store is None:
+            return
+        for market_key, market in self.markets.items():
+            for stock, world in market.worlds.items():
+                done = self._trade_marks.get((market_key, stock), 0)
+                pending = [t for t in world.trades if t.trade_id > done]
+                if not pending:
+                    continue
+                rows = [(t.trade_id, t.ts, t.price, t.qty, t.buyer, t.seller) for t in pending]
+                self.store.append_trades(self.world_id, market_key, stock,
+                                         self.cursor, rows)
+                self._trade_marks[(market_key, stock)] = pending[-1].trade_id
+
+    def _load_trade_marks(self) -> None:
+        """启动时把"已经落库到哪一笔"接上，避免重复写或漏写。"""
+        self._trade_marks = {}
+        if self.store is None:
+            return
+        for market_key, market in self.markets.items():
+            for stock in market.worlds:
+                try:
+                    self._trade_marks[(market_key, stock)] = self.store.max_trade_id(
+                        self.world_id, market_key, stock)
+                except Exception:
+                    self._trade_marks[(market_key, stock)] = 0
+
+    def _save_state(self) -> None:
+        """收盘后落盘完整状态；保存失败不打断交易主流程。"""
+        if self.store is None:
+            return
+        # 已被彻底重置换掉的老世界不许再写盘——否则它会把刚清空的库重新写满。
+        if getattr(self, "_retired", False):
+            return
+        with _STATE_LOCK:
+            if getattr(self, "_retired", False):
+                return
+            try:
+                self._compact_ledgers()
+                self._flush_trades()
+                payload = slim_dumps(self._state_payload())
+                self.store.save_terminal_state(payload)
+                # 历史快照只留最近几天，否则每天 80 MB 无限堆积。
+                self.store.trim_snapshots(self.world_id, 3)
+                # 时光机：每个交易日一份，一天都不删。
+                # 修修的要求是「跑到 1 万天也得每天都能倒回去」，所以这里不做滚动清理，
+                # 只有「彻底重置」才会清空。压缩用 preset 4：16 MB 压到约 2.2 MB，
+                # 比 preset 0 省 15%（1 万天 21.6 GB vs 25.3 GB），代价是每天多花约 1.7 秒。
+                self.store.save_history(self.cursor, lzma.compress(payload, preset=4))
+            except Exception:
+                pass
+
+    def _restore_state(self, data: bytes, days: int) -> None:
+        """从快照恢复完整状态，并重建派生引用（cn/us/multi/days）。"""
+        state = pickle.loads(data)
+        self.markets = state["markets"]
+        self.cursor = state["cursor"]
+        self.challenge = state.get("challenge")
+        self.watchlist = state.get("watchlist", ["CN:AAA", "CN:BBB"])
+        self.alerts = state.get("alerts", [])
+        self.triggered = state.get("triggered", [])
+        self.audit = state.get("audit", [])
+        self.initial_equity = state.get("initial_equity", {})
+        self.forks = state.get("forks", [])
+        self.next_fork_id = state.get("next_fork_id", 2)
+        self.paused = state.get("paused", False)
+        self.speed = state.get("speed", 60)
+        self.classroom_mode = state.get("classroom_mode", False)
+        self._adjust_accounts = state.get("_adjust_accounts", {})
+        self.teacher_key = state.get("teacher_key", "teacher")
+        self._rewinding = bool(state.get("_rewinding", False))
+        self._trade_marks = {}
+        self._load_trade_marks()
+        # 重建派生引用
+        self.cn = self.markets["CN"]
+        self.us = self.markets["US"].worlds["USX"]
+        self.multi = MultiMarket()
+        for market_key, market in self.markets.items():
+            for stock, world in market.worlds.items():
+                self.multi.add(f"{market_key}:{stock}", world)
+        for key in self.multi.keys():
+            self.multi.markets[key].linkages = {other: 2_000 for other in self.multi.keys() if other != key}
+        self.multi.fx.set_rate("CNY", "USD", 138_889)
+        self.multi.fx.set_rate("USD", "JPY", 15_000_000)
+        self.multi.fx.set_rate("USD", "EUR", 900_000)
+        # 交易日列表从头生成（纯日历数据，由 seed 决定），但 cursor 停在恢复的位置，
+        # tick 继续用 self.days[cursor] 往后推进；留足后续余量。
+        self.days = self.cn.worlds["AAA"].trading_dates(max(days, self.cursor + 30))
+        # 恢复后立刻裁一次历史分录，避免旧快照里的膨胀账本继续拖慢每天的保存。
+        self._compact_ledgers()
+        # 老存档没有 K 线用的每日 OHLCV，趁现在补上（补不到的那天用收盘价兜底）。
+        self._backfill_daily_ohlcv()
+
+    def _backfill_daily_ohlcv(self) -> int:
+        """给没有 daily_ohlcv 的老存档补上每日开高低收量，返回补了几个世界。
+
+        数据来源是成交总账（只增不改的全量流水），但它可能混进了倒流后
+        另起一条路的成交，所以逐天跟存档里的收盘价比对：
+        收盘价对得上才用真实影线，对不上就用收盘价画一根横线。
+        宁可画成横线，也不能画出跟当时不一样的价格。
+        """
+        if self.store is None:
+            return 0
+        filled = 0
+        for market_key, market in self.markets.items():
+            for stock, world in market.worlds.items():
+                existing = getattr(world, "daily_ohlcv", None)
+                if isinstance(existing, list) and existing:
+                    continue          # 已经有完整日线，不动
+                closes = list(getattr(world, "closes", None) or [])
+                if not closes:
+                    world.daily_ohlcv = []
+                    continue
+                try:
+                    by_day = self.store.trade_log_by_day(self.world_id, market_key, stock)
+                except Exception:
+                    by_day = {}
+                rows: list[tuple[str, int, int, int, int, int, int]] = []
+                for index, close_px in enumerate(closes):
+                    if index >= len(self.days):
+                        break
+                    today = self.days[index]
+                    got = by_day.get(index + 1)
+                    if got and int(got["close"]) == int(close_px):
+                        rows.append((today.isoformat(), int(got["open"]), int(got["high"]),
+                                     int(got["low"]), int(close_px),
+                                     int(got["volume"]), int(got["count"])))
+                    else:
+                        rows.append((today.isoformat(), int(close_px), int(close_px),
+                                     int(close_px), int(close_px), 0, 0))
+                world.daily_ohlcv = rows
+                filled += 1
+        return filled
+
     def ledger_detail(self) -> dict[str, Any]:
         """各市场账本按单元汇总；正常应全部为零。"""
         data = {}
@@ -997,6 +1842,161 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             "last_price": self.multi.markets[f"CN:{MARKETS['CN'][0]}"].market.book.last_price(),
             "note": "本币与证券总额必须为零；非零说明账本出问题。",
         }
+
+    def crowd_roster(self, market: str = "CN", stock: str = "AAA") -> dict[str, Any]:
+        """散户名录：每个散户的编号、人设、钱和股、累计买卖、已实现盈亏。"""
+        key = self.key(market, stock)
+        if key is None:
+            return {"ok": False, "message": "没有这个市场或股票"}
+        world = self.multi.markets[key].market
+        rows = build_roster(world)
+        return {"ok": True, "market": market, "stock": stock,
+                "name": name_of(stock), "rows": rows, "count": len(rows),
+                "note": "编号规则：每 26 个一组，A1…A26 之后是 B1…B26。同一个种子下编号永远对应同一批人。"}
+
+    def export_review_pack(self, market: str = "CN", stock: str = "AAA") -> dict[str, Any]:
+        """打包整局复盘：成交明细 + 散户名录 + 逐日时间线 + 机器可读 JSONL。"""
+        import io as _io
+        import zipfile
+
+        key = self.key(market, stock)
+        if key is None:
+            return {"ok": False, "message": "没有这个市场或股票"}
+        world = self.multi.markets[key].market
+        stock_name = name_of(stock)
+
+        # 成交优先从总账读（内存里的 trades 会被状态快照瘦身裁掉，只能看到最近几百笔）。
+        records = None
+        if self.store is not None:
+            try:
+                raw = self.store.load_trades(self.world_id, market, stock)
+                if raw:
+                    records = [
+                        SimpleTrade(trade_id=a, ts=b, price=c, qty=d, buyer=e, seller=f)
+                        for a, b, c, d, e, f in raw
+                    ]
+            except Exception:
+                records = None
+        if not records:
+            records = list(world.trades)
+        source = "成交总账" if self.store is not None and records is not world.trades else "内存"
+
+        journal = build_journal(world, market, stock, stock_name, records=records)
+        roster = build_roster(world, records=records)
+        timeline = build_timeline(world, records=records)
+
+        roster_cols = list(roster[0].keys()) if roster else ["编号"]
+        timeline_cols = list(timeline[0].keys()) if timeline else ["日期"]
+
+        buf = _io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as pack:
+            pack.writestr(f"{market}-{stock}-成交明细.csv",
+                          to_csv(journal, JOURNAL_COLUMNS))
+            pack.writestr(f"{market}-{stock}-成交明细.jsonl",
+                          to_jsonl(journal, JOURNAL_COLUMNS))
+            pack.writestr(f"{market}-{stock}-散户名录.csv", to_csv(roster, roster_cols))
+            pack.writestr(f"{market}-{stock}-逐日时间线.csv", to_csv(timeline, timeline_cols))
+            pack.writestr("怎么读这几张表.txt", _README.format(
+                market=market, stock=stock, name=stock_name,
+                days=len(timeline), trades=len(journal), crowd=len(roster)))
+
+        import base64
+        return {"ok": True,
+                "filename": f"GFMS复盘-{market}-{stock}-{len(timeline)}个交易日.zip",
+                "content_b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                "bytes": len(buf.getvalue()), "source": source,
+                "days": len(timeline), "trades": len(journal), "crowd": len(roster),
+                "message": f"打包完成：{len(timeline)} 个交易日、{len(journal)} 笔成交、{len(roster)} 个散户。"}
+
+    def reality_profile(self) -> dict[str, Any]:
+        """读现实对齐的配置：界面打开时用它填表单。"""
+        profile = load_profile()
+        return {"ok": True, "profile": profile.to_dict(),
+                "derived": {"pe": profile.pe, "pb": profile.pb,
+                            "market_cap_yi": round(profile.market_cap, 2)},
+                "warnings": profile.warnings(),
+                "industries": list(INDUSTRIES),
+                "markets": {"CN": "A股", "US": "美股", "JP": "日本", "EU": "欧洲"},
+                "note": "把这几个数填成现实里的真实值，就能推演这只股票往后怎么走。"}
+
+    def reality_save(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """存配置，下次打开还在。"""
+        profile = RealityProfile.from_dict(dict(payload or {}))
+        path = save_profile(profile)
+        return {"ok": True, "message": f"已保存到 {path.name}",
+                "profile": profile.to_dict(), "warnings": profile.warnings()}
+
+    def reality_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """跑一次现实对齐推演。"""
+        profile = RealityProfile.from_dict(dict(payload or {}))
+        result = run_scenario(profile)
+        if result.get("ok"):
+            save_profile(profile)      # 跑完顺手存下来，下次接着用
+        return result
+
+    def export_reality_pack(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """把推演结果导成 CSV，方便拿去对照、写报告。"""
+        import base64
+        import io as _io
+        import zipfile
+
+        profile = RealityProfile.from_dict(dict(payload or {}))
+        result = run_scenario(profile)
+        if not result.get("ok"):
+            return result
+
+        rows = ["交易日序号,悲观,中位,乐观"]
+        paths = result["paths"]
+        for index in range(len(paths["median"])):
+            rows.append(f"{index + 1},{paths['pessimistic'][index]:.2f},"
+                        f"{paths['median'][index]:.2f},{paths['optimistic'][index]:.2f}")
+        path_csv = "\n".join(rows) + "\n"
+
+        seed_rows = ["种子,入场价,期末价,收益率%,最大回撤%,日均波动bp"]
+        for row in result["seeds"]:
+            seed_rows.append(f"{row['seed']},{row['entry']/100:.2f},{row['final']/100:.2f},"
+                             f"{row['return_pct']:.2f},{row['max_drawdown_pct']:.2f},"
+                             f"{row['volatility_bps']}")
+        seed_csv = "\n".join(seed_rows) + "\n"
+
+        s = result["summary"]
+        readme = f"""现实对齐推演报告
+股票：{profile.name}（{profile.code}）　行业：{profile.industry}　数据日期：{profile.as_of}
+推演：{result['runs']} 遍，每遍 {result['days']} 个交易日
+
+输入参数
+  股价 {profile.price} 元　每股收益 {profile.eps} 元　每股净资产 {profile.book_value_per_share} 元
+  市盈率 {profile.pe} 倍　市净率 {profile.pb} 倍　总股本 {profile.total_shares:,} 股
+  政策利率 {profile.policy_rate_pct}%　CPI {profile.inflation_pct}%
+  GDP 增速 {profile.gdp_growth_pct}%　失业率 {profile.unemployment_pct}%
+
+推演结果
+  入场价        {s['entry_price']} 元
+  中位收益      {s['median_return_pct']:+.2f}%
+  乐观（九成位置）{s['optimistic_return_pct']:+.2f}%
+  悲观（一成位置）{s['pessimistic_return_pct']:+.2f}%
+  最好 / 最差   {s['best_return_pct']:+.2f}% / {s['worst_return_pct']:+.2f}%
+  上涨概率      {s['up_probability_pct']}%
+  中位最大回撤  {s['median_drawdown_pct']:.2f}%
+
+三张表
+  逐日路径.csv      每一天的悲观/中位/乐观价格，可以直接画图
+  各种子明细.csv    每一遍推演的入场价、期末价、收益、回撤、波动
+  本文件            参数和结果摘要
+
+怎么读
+  「中位」是几十遍里排在正中间那条；「乐观」比九成的走势都好；「悲观」只比一成好。
+  上涨概率 = 几十遍里最终赚钱的比例。它不是预言，是这套模型在给定条件下的倾向。
+"""
+        buf = _io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as pack:
+            pack.writestr("逐日路径.csv", path_csv)
+            pack.writestr("各种子明细.csv", seed_csv)
+            pack.writestr("推演报告.txt", readme)
+        return {"ok": True,
+                "filename": f"推演-{profile.name}-{result['days']}天.zip",
+                "content_b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                "message": f"打包完成：{result['runs']} 遍推演。"}
 
     def export_trades(self, market: str = "CN", stock: str = "AAA") -> dict[str, Any]:
         key = self.key(market, stock)
@@ -1176,6 +2176,11 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             self.days.append(self.cn.worlds["AAA"].calendar.next_trading_day(self.days[-1]))
 
     def _tick_locked(self, minutes: int = 15, seconds: float | None = None) -> dict[str, Any]:
+        # 倒流后的回放模式：不重算，直接装下一天的原存档，保证走势逐位相同。
+        if getattr(self, "_rewinding", False) and self._replay_next_day():
+            return {"ok": True, "finished": False, "closed_day": True,
+                    "day": self.cursor, "date": self.days[self.cursor - 1].isoformat(),
+                    "replayed": True}
         self._extend_days()
         if self.cursor >= len(self.days):
             return {"ok": True, "finished": True, "day": self.cursor}
@@ -1190,6 +2195,8 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             if self.store is not None:
                 world = self.cn.worlds["AAA"]
                 self.store.save_snapshot(self.world_id, self.cursor, dumps(world), world.chain.head)
+                # 完整状态落盘：让"关掉再打开"能接着跑（含全部市场/持仓/任务/挑战进度）。
+                self._save_state()
         return {"ok": True, "finished": self.cursor >= len(self.days),
                 "closed_day": result["finished"], "day": self.cursor, "date": day.isoformat()}
 
@@ -1342,16 +2349,20 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         world = worlds[0]
         prototype_key = str(payload.get("prototype", "supply_shock"))
         prototype = world.events.prototypes.get(prototype_key)
-        # 幅度按原型区间分档推导；手填数值会被钳制在原型范围内，避免凭空造冲击。
+        # 档位统一为绝对价格冲击（基点），方向跟随原型主方向，不再用原型区间比例。
+        # 这样用户选"轻微/中等/严重/极端"就有清晰、可预期的语义：
+        #   轻微 ≈ ±0.5%、中等 ≈ ±1.5%、严重 ≈ ±3%、极端 ≈ ±5%
+        # 不会因事件种类不同而"极端"一会儿 -2% 一会儿 -10%，让人摸不着头脑。
+        # 事件种类（原型）决定的是传导路径（油价涨打化工、加息打科技），冲击幅度由档位决定。
         low, high = (prototype.effect_bps if prototype else (-200, -50))
         severity = str(payload.get("severity", "medium"))
-        fraction = {"light": 0.25, "medium": 0.55, "heavy": 0.85, "extreme": 1.0}.get(severity, 0.55)
-        if high <= 0:      # 负向区间：越重越接近低端
-            derived = int(high + (low - high) * fraction)
-        elif low >= 0:     # 正向区间：越重越接近高端
-            derived = int(low + (high - low) * fraction)
-        else:              # 跨零：按绝对值大的那一端判方向
-            derived = int(low + (high - low) * fraction)
+        severity_mag = {"light": 50, "medium": 150, "heavy": 300, "extreme": 500}.get(severity, 150)
+        if high <= 0:      # 负向事件（利空）
+            derived = -severity_mag
+        elif low >= 0:     # 正向事件（利好）
+            derived = severity_mag
+        else:              # 跨零（如加息降息）：跟随绝对值大的一端
+            derived = severity_mag if abs(high) >= abs(low) else -severity_mag
         if "effect_bps" in payload:
             requested = int(payload["effect_bps"])
             effect = max(low, min(high, requested))
@@ -1359,7 +2370,13 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
         else:
             effect = derived
             clamped = False
-        days = max(1, int(payload.get("days", prototype.duration_days[1] if prototype else 2)))
+        # 注入事件的默认持续天数用原型区间中位数，而非最大值——最大 80 天会让
+        # "每日漂移"累计成股灾级跌幅，中位数（约 3-15 天）落在真实事件的时间尺度。
+        if "days" in payload:
+            days = max(1, int(payload["days"]))
+        else:
+            lo_d, hi_d = prototype.duration_days if prototype else (2, 5)
+            days = max(1, (lo_d + hi_d) // 2)
         facts = {"halted": bool(world.halted), "delisted": world.delisted}
         if prototype is not None:
             reasons = world.events.validate(prototype, facts)
@@ -1418,6 +2435,72 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             message += "；手填数值超出原型区间，已按区间钳制"
         return {"ok": True, "message": message, "effect_bps": effect,
                 "range": [low, high], "severity": severity}
+
+    def admin_scenario(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """经济场景预设：一键设置宏观状态 + 注入标志性事件，教学用。
+
+        学生先点场景（经济上行/下行/滞胀），再点开始，就能看到不同宏观环境下
+        盘面如何演化——这是"宏观环境决定市场底色"的最直观教学。宏观状态是背景
+        设定（后续经宏观→行业滞后传导持续生效），标志性事件产生即时可观察的盘面反应。
+        """
+        scenario = str(payload.get("scenario", "boom"))
+        presets = {
+            "boom": {
+                "name": "经济上行（复苏繁荣）",
+                "desc": "降息+高增长+低失业，利好事件频出，盘面偏多",
+                "macro": {"policy_rate_bps": 150, "output_gap_bps": 300, "unemployment_bps": 350,
+                          "business_cycle_bps": 300, "consumer_confidence": 130,
+                          "business_confidence": 130, "risk_premium_bps": 60},
+                "events": [("rate_cut_cycle", 100), ("gdp_beat", 90), ("jobs_strong", 70)],
+            },
+            "recession": {
+                "name": "经济下行（衰退）",
+                "desc": "加息+负增长+高失业，利空事件频出，盘面偏空",
+                "macro": {"policy_rate_bps": 450, "output_gap_bps": -300, "unemployment_bps": 700,
+                          "business_cycle_bps": -300, "consumer_confidence": 70,
+                          "business_confidence": 70, "risk_premium_bps": 180},
+                "events": [("rate_move", -120), ("demand_slump", -160), ("unemployment_jump", -80)],
+            },
+            "stagflation": {
+                "name": "滞胀（通胀+衰退）",
+                "desc": "高通胀+负增长，央行进退两难，股债双杀",
+                "macro": {"policy_rate_bps": 500, "output_gap_bps": -200, "unemployment_bps": 650,
+                          "inflation_bps": 600, "business_cycle_bps": -200, "consumer_confidence": 60,
+                          "business_confidence": 60, "risk_premium_bps": 200},
+                "events": [("inflation_surprise", -100), ("energy_crisis", -180), ("demand_slump", -120)],
+            },
+        }
+        cfg = presets.get(scenario)
+        if cfg is None:
+            return {"ok": False, "message": "未知场景：可选 boom / recession / stagflation"}
+        # 1. 设置 CN 主教学市场的宏观状态（背景设定，后续经宏观→行业传导持续生效）
+        state = self.cn.macro.state
+        for field, value in cfg["macro"].items():
+            setattr(state, field, value)
+        # 2. 注入标志性事件到 CN 市场所有股票，产生即时可观察的盘面反应
+        injected = []
+        for idx, (prototype_key, effect) in enumerate(cfg["events"]):
+            for stock, world in self.cn.worlds.items():
+                prototype = world.events.prototypes.get(prototype_key)
+                if prototype is None:
+                    continue
+                days = max(1, (prototype.duration_days[0] + prototype.duration_days[1]) // 2)
+                world.events.active.append(EventInstance(
+                    event_id=90_000 + len(self.audit) * 10 + idx,
+                    prototype_key=prototype_key,
+                    day_index=self.cursor,
+                    duration_days=days,
+                    effect_bps=effect,
+                    remaining_days=days,
+                    intervention=True,
+                    priced_in=True,
+                ))
+                world.apply_event_now(effect, tag="scenario")
+            injected.append(prototype_key)
+        self._audit({"kind": "scenario", "scenario": scenario, "day": self.cursor})
+        return {"ok": True,
+                "message": f"已切换到「{cfg['name']}」场景：{cfg['desc']}，注入事件 {injected}",
+                "scenario": scenario, "macro": cfg["macro"], "events": injected}
 
     # ---------- 交易 ----------
 
@@ -1510,7 +2593,16 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             return {"ok": False, "message": reasons.get(reason, "订单被拒绝")}
         filled = sum(e.qty for e in events if isinstance(e, Trade))
         hints = self._risk_hints(world, side, qty, price)
-        message = f"已受理{'，成交 %d 股' % filled if filled else ''}"
+        if filled:
+            left = qty - filled
+            message = f"成交 {filled} 股"
+            if left > 0:
+                message += f"，剩余 {left} 股挂单待撮合（点「推进交易日」或「▶ 开始」继续）"
+        elif order_type == "market":
+            message = "盘口暂无对手报价，市价单未成交。先点「▶ 开始」让市场跑起来、盘口出现报价后再买，或改用限价单挂单等待。"
+        else:
+            side_txt = "买入" if side is Side.BUY else "卖出"
+            message = f"已挂单：{side_txt} {qty} 股待撮合（点「推进交易日」或「▶ 开始」让市场走起来才会成交）"
         if hints:
             message += "｜风险提示：" + "；".join(hints)
         result = {"ok": True, "message": message, "hints": hints}
@@ -1590,6 +2682,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
             if self.store is not None:
                 world = self.cn.worlds["AAA"]
                 self.store.save_snapshot(self.world_id, self.cursor, dumps(world), world.chain.head)
+                self._save_state()
             return {"ok": True, "message": f"{day.isoformat()} 已收盘", "finished": True,
                     "boundary": boundary}
         return {"ok": True, "message": f"{day.isoformat()} {labels[boundary]}", "finished": False,
@@ -1598,18 +2691,39 @@ table{{border-collapse:collapse;width:100%}}td,th{{border-bottom:1px solid #e5e7
     def step(self) -> dict[str, Any]:
         if self.paused:
             return {"ok": False, "message": "时间已暂停，请先继续"}
+        # 倒流后的回放模式：直接装下一天的原存档，走势和原来逐位相同。
+        if getattr(self, "_rewinding", False) and self._replay_next_day():
+            return {"ok": True, "message": f"{self.days[self.cursor - 1].isoformat()} 已收盘（按原存档回放）",
+                    "replayed": True, "day": self.cursor}
         if self.cursor >= len(self.days):
             return {"ok": False, "message": "已经到最后一个交易日"}
-        if self._intraday_in_progress():
-            return {"ok": False, "message": "当天还在盘中，请先推进到收盘"}
         day = self.days[self.cursor]
         self._log("step", {"day": day.isoformat()})
+        if self._intraday_in_progress():
+            # 当天已经开过盘（刚动过政策、注入过事件会先推一分钟让盘口存在）。
+            # 用户点"推进交易日"就是要往前走一天，这里把它按正常节拍走到收盘，
+            # 而不是甩一个"请先推进到收盘"让他自己再点一次。
+            guard = 0
+            while self._intraday_in_progress() and guard < 500:
+                self.multi.tick(day, 30)
+                guard += 1
+            self.cursor += 1
+            self.check_alerts()
+            if self.store is not None:
+                world = self.cn.worlds["AAA"]
+                self.store.save_snapshot(self.world_id, self.cursor, dumps(world), world.chain.head)
+                # 状态也要落盘：以前这里只存快照不存状态，
+                # 结果用「推进交易日」跑出来的进度，一重启就回到起点。
+                self._save_state()
+            return {"ok": True, "message": f"{day.isoformat()} 已收盘", "day": self.cursor,
+                    "finished": self.cursor >= len(self.days)}
         self.multi.run_day(day)
         self.cursor += 1
         self.check_alerts()
         if self.store is not None:
             world = self.cn.worlds["AAA"]
             self.store.save_snapshot(self.world_id, self.cursor, dumps(world), world.chain.head)
+            self._save_state()
         return {"ok": True, "message": f"{day.isoformat()} 已收盘"}
 
 
@@ -1860,15 +2974,75 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
+    def admin_full_reset(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """彻底重置：清空存档，按原来的种子重建一个全新的世界（第 0 天）。
+
+        分清三件容易混的事：
+        - 挑战模式的「退出」只清除挑战标记，持仓和资金原样保留；
+        - 挑战模式「开始」只清玩家自己的持仓、重置本金，世界还在原地；
+        - 这个「彻底重置」是把世界本身倒回第 0 天：K 线、新闻、事件、
+          任务进度、挑战记录、玩家持仓全部清零，等于第一次打开这个软件。
+        """
+        old = self.terminal
+        store = old.store
+        seed = getattr(old, "seed", 20_261_202)
+        crowd_size = getattr(old, "crowd_size", 2_000)
+        days = getattr(old, "_days_arg", 120)
+
+        # 整个「备份 → 清库 → 建新世界 → 装上新世界」必须是一口气做完的，
+        # 中途被别的请求插进来写盘，清空就等于白清。
+        with _STATE_LOCK:
+            # 重置前必须自动备份：这一步不可撤销，而且「彻底重置」按钮就在控制台里，
+            # 手一滑就点了。备份文件带时间戳存到 data\backups\，出事能捞回来。
+            backup_note = ""
+            if store is not None:
+                try:
+                    import time as _time
+
+                    stamp = _time.strftime("%Y%m%d-%H%M%S")
+                    target = Path(store.path).parent / "backups" / f"gfms-重置前-{stamp}.db"
+                    store.backup_to(target)
+                    backup_note = f" 重置前的存档已备份到 data\\backups\\{target.name}。"
+                except Exception as exc:
+                    # 备份失败就不要重置了——宁可不重置，也不能把进度弄没
+                    return {"ok": False,
+                            "message": f"备份失败，为安全起见没有执行重置（{type(exc).__name__}）。"
+                                       f"请检查 data 目录是否被占用。"}
+                # 先让旧世界闭嘴，再清库：它后面再调 _save_state 一律作废
+                old._retired = True
+                store.wipe()
+
+            fresh = Terminal(seed=seed, days=days, store=store, crowd_size=crowd_size)
+            fresh.auth_enabled = False
+            fresh._save_state()
+            old._retired = True
+            type(self).terminal = fresh
+        return {"ok": True, "day": 0, "backup": backup_note.strip(),
+                "message": "已彻底重置：世界回到第 0 天，持仓、新闻、事件、任务进度全部清零。"
+                           + backup_note}
+
+    def admin_rewind(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """时光倒流入口：终端原地把世界退回去，这里负责立刻落盘。"""
+        result, ok = self.terminal.build_rewind(payload)
+        if ok:
+            self.terminal._save_state()
+        return result
+
     def _send(self, status: int, body: bytes, content_type: str) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        if content_type.startswith("text/html"):
-            # 页面与代码一起更新，禁止浏览器缓存旧界面
-            self.send_header("Cache-Control", "no-store, must-revalidate")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            if content_type.startswith("text/html"):
+                # 页面与代码一起更新，禁止浏览器缓存旧界面
+                self.send_header("Cache-Control", "no-store, must-revalidate")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            # 客户端在响应写回前断开（刷新 / 关标签页 / 强杀进程）：吞掉即可。
+            # 这是 ThreadingHTTPServer 的常规噪声，多线程下不会拖垮服务，
+            # 但不兜住会往 stderr 刷一串吓人的 traceback。
+            pass
 
 
     def _token(self) -> str | None:
@@ -1940,9 +3114,21 @@ class Handler(BaseHTTPRequestHandler):
             )
         if parsed.path == "/api/reveal":
             query = parse_qs(parsed.query)
-            return self._json(
-                self.terminal.reveal(query.get("market", ["CN"])[0], query.get("stock", ["AAA"])[0])
-            )
+            data = self.terminal.reveal(query.get("market", ["CN"])[0], query.get("stock", ["AAA"])[0])
+            if not self.terminal.auth_enabled:
+                # 默认单机模式：学习者只见公布值，潜变量真值与事件真实影响不泄露；
+                # 真值揭示仅限鉴权模式下的教师/研究者（do_GET 已按 TEACHER_ROLES 放行）。
+                data["latent"] = None
+                data["rumors"] = [
+                    {"text": r["text"], "publish_day": r["publish_day"], "credibility": r["credibility"]}
+                    for r in data.get("rumors", [])
+                ]
+                data["events"] = [
+                    {"prototype": e["prototype"], "days_left": e["days_left"]}
+                    for e in data.get("events", [])
+                ]
+                data["note"] = "默认单机模式不揭示潜变量真值；启用鉴权（--auth）后教师/研究者可看真值。"
+            return self._json(data)
         if parsed.path == "/api/sfc":
             world = self.terminal.multi.markets["CN:AAA"].market
             self._json({"ok": True, **world.sfc.summary()})
@@ -1964,6 +3150,24 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/portfolio":
             self._json(self.terminal.portfolio())
+            return
+        if parsed.path == "/api/reality/profile":
+            return self._json(self.terminal.reality_profile())
+        if parsed.path == "/api/crowd/roster":
+            query = parse_qs(parsed.query)
+            return self._json(self.terminal.crowd_roster(
+                query.get("market", ["CN"])[0], query.get("stock", ["AAA"])[0]))
+        if parsed.path == "/api/export/review_pack":
+            query = parse_qs(parsed.query)
+            return self._json(self.terminal.export_review_pack(
+                query.get("market", ["CN"])[0], query.get("stock", ["AAA"])[0]))
+        if parsed.path == "/api/timemachine":
+            return self._json(self.terminal.history_list())
+        if parsed.path == "/api/tasks":
+            self._json(self.terminal.tasks())
+            return
+        if parsed.path == "/api/challenge":
+            self._json(self.terminal.challenge_status())
             return
         if parsed.path == "/api/ledger":
             self._json(self.terminal.ledger_detail())
@@ -2051,6 +3255,8 @@ class Handler(BaseHTTPRequestHandler):
                     query.get("market", ["CN"])[0],
                     query.get("stock", ["AAA"])[0],
                     query.get("period", ["day"])[0],
+                    query.get("adjust", ["none"])[0],
+                    query.get("legacy", ["0"])[0] in ("1", "true"),
                 )
             )
         if parsed.path == "/api/explain":
@@ -2107,6 +3313,11 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return self._json({"ok": False, "message": "请求体不是合法 JSON"}, 400)
         routes = {
+            "/api/admin/reset": self.admin_full_reset,
+            "/api/admin/rewind": self.admin_rewind,
+            "/api/reality/save": self.terminal.reality_save,
+            "/api/reality/run": self.terminal.reality_run,
+            "/api/reality/export": self.terminal.export_reality_pack,
             "/api/watchlist": self.terminal.watch,
             "/api/alert": self.terminal.set_alert,
             "/api/admin/time": self.terminal.admin_time,
@@ -2114,6 +3325,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/classroom/run": self.terminal.classroom_run,
             "/api/classroom/export": self.terminal.classroom_export,
             "/api/admin/inject": self.terminal.admin_inject,
+            "/api/admin/scenario": self.terminal.admin_scenario,
             "/api/admin/policy": self.terminal.admin_policy,
             "/api/admin/batch": self.terminal.admin_batch,
             "/api/admin/region": self.terminal.admin_region,
@@ -2122,6 +3334,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/admin/preset": self.terminal.admin_preset,
             "/api/admin/fork": self.terminal.admin_fork,
             "/api/order": self.terminal.place,
+            "/api/challenge/start": self.terminal.challenge_start,
+            "/api/challenge/reset": self.terminal.challenge_reset,
             "/api/cancel": self.terminal.cancel,
             "/api/convert": self.terminal.convert,
             "/api/bond": self.terminal.bond,
@@ -2134,10 +3348,20 @@ class Handler(BaseHTTPRequestHandler):
         handler = routes.get(self.path)
         if handler is None:
             return self._json({"ok": False, "message": "not found"}, 404)
+        # 玩家一动手（下单、撤单、动政策、丢事件、改资金、跑挑战……），
+        # 就退出"按原存档回放"，改成从当下这个新状态继续算——后面自然走上另一条路。
+        # 推进时间本身（step/tick/boundary）和只读查询不算干预。
+        _PASSIVE = {"/api/step", "/api/tick", "/api/admin/boundary", "/api/admin/rewind"}
+        if self.path not in _PASSIVE:
+            self.terminal._rewinding = False
         try:
             self._json(handler(payload))
         except (ValueError, KeyError, TypeError) as exc:
             self._json({"ok": False, "message": f"参数错误：{exc}"}, 400)
+        # 写操作后落盘完整状态（tick 除外——tick 收盘时自己会存，盘中高频存会拖慢）。
+        # 这样玩家下单/注入/挑战/资金后直接关窗口，下次打开也不会丢。
+        if self.path != "/api/tick":
+            self.terminal._save_state()
 
 
 def create_server(port: int = DEFAULT_PORT, seed: int = 20_261_202, db: str | None = None,
@@ -2166,6 +3390,12 @@ def main() -> None:
     server = create_server(port=args.port, seed=args.seed, db=args.db)
     url = f"http://127.0.0.1:{args.port}/"
     print(f"GFMS 终端已启动：{url}")
+    # 启动时把当前这一天存进时光机：保证"现在"永远是个能回去的点，
+    # 也避免刚打开时时光机面板一片空白。
+    try:
+        server.RequestHandlerClass.terminal._save_state()
+    except Exception:
+        pass
     if not args.no_browser:
         webbrowser.open(url)
     try:

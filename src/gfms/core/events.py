@@ -63,6 +63,16 @@ class EventInstance:
 
     def current_effect_bps(self) -> int:
         base = self.effect_bps * self.severity_pct // 100
+        if self.lifecycle is Lifecycle.ONGOING:
+            # 逐日指数衰减：消息公布当天满额冲击，之后市场逐日消化（半衰期约 1.5 天）。
+            # 真实市场的事件是"脉冲 + 消化 + 均值回归"，不是"持续满额几十天"——
+            # 后者会让三级事件累计跌出股灾级别，且各档 severity 被基本面地板钳制成同一跌幅。
+            # 衰减后累计影响 ≈ 2.5 倍首日冲击，severity 四档梯度清晰、幅度落在现实区间。
+            elapsed = max(0, self.duration_days - self.remaining_days)
+            factor = 100
+            for _ in range(min(elapsed, 12)):
+                factor = factor * 60 // 100
+            return base * factor // 100
         if self.lifecycle is Lifecycle.RESOLVING and self.recovery_left > 0:
             return base * self.recovery_left // 4
         return base

@@ -66,17 +66,34 @@ def test_policy_rate_drifts_fundamentals() -> None:
 
     from gfms.core import ruleset as rs
     from gfms.core.calendar import TradingCalendar
-    from gfms.lab.market import MarketWorld
+    from gfms.lab.stockmarket import StockMarket
+    from gfms.content.universe import MARKETS, MARKET_META, industries_for, float_ratios_for
+    from gfms.content.holidays import HOLIDAYS_2026
 
-    calendar = TradingCalendar("Asia/Shanghai", rs.CN.sessions, frozenset(), frozenset({2026}))
+    mk = "CN"
+    meta = MARKET_META[mk]
+    ruleset = getattr(rs, mk)
 
-    def run(rate: int) -> int:
-        world = MarketWorld(
-            71, ruleset=rs.CN, calendar=calendar, start_date=date(2026, 3, 2),
-            agent_count=2, agent_kinds=("noise", "noise"), extra_lev=0, extra_alloc=0,
-        )
-        world.macro.state.policy_rate_bps = rate
-        world.run_day(date(2026, 3, 2))
-        return world.agent("agent:001").fundamental
+    def run(rate: int, days: int = 10):
+        cal = TradingCalendar(meta["timezone"], ruleset.sessions,
+                              HOLIDAYS_2026[meta["holidays"]], frozenset({2026}), infer_uncovered=True)
+        sm = StockMarket(71, ruleset=ruleset, calendar=cal, start_date=date(2026, 3, 2),
+                         stocks=MARKETS[mk], agent_count=8, exclude_from_auto=("player",),
+                         opening_auction=True, industries=industries_for(mk),
+                         float_ratios=float_ratios_for(mk), crowd_size=2000,
+                         crowd_activation_bps=1500, cash_per_agent=2_000_000_000)
+        sm.macro.state.policy_rate_bps = rate
+        for i in range(days):
+            sm.run_day(sm.worlds["AAA"].trading_dates(i + 1)[-1])
+        def avg(stock):
+            world = sm.worlds[stock]
+            vals = [a.fundamental for a in world.agents()
+                    if a.key not in ("player",) and not a.key.startswith("crowd")]
+            return sum(vals) // len(vals)
+        return avg("AAA"), avg("BBB")  # 科技、金融
 
-    assert run(900) < run(100)
+    tech_high, fin_high = run(900)
+    tech_low, fin_low = run(100)
+    # 高利率下科技相对金融更弱（科技跌更多、金融受益），低利率反之。
+    # 用"科技-金融"相对差消除大盘/商业周期的共同噪声。
+    assert (tech_high - fin_high) < (tech_low - fin_low)

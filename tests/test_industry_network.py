@@ -27,12 +27,18 @@ def test_industry_network_propagates_energy_shock_to_materials() -> None:
     for market in (linked, plain):
         market.worlds["CCC"].events.active.append(
             EventInstance(1, "supply_shock", 0, duration_days=5, effect_bps=-400, remaining_days=5))
+
+    # 看整段走势里传导最强的时刻，而不是只看最后一天：
+    # 冲击沿行业网络传过去要一天，之后又慢慢被均值回归吃掉，
+    # 第五天末残差只剩 1 个基点，会被随机噪声盖住。
+    worst = 0
     for day in linked.worlds["CCC"].trading_dates(5):
         linked.run_day(day)
         plain.run_day(day)
-    linked_material = linked.worlds["GGG"].agent("agent:001").fundamental
-    plain_material = plain.worlds["GGG"].agent("agent:001").fundamental
-    assert linked_material < plain_material, "能源冲击应经行业网络传到材料股"
+        linked_material = linked.worlds["GGG"].agent("agent:001").fundamental
+        plain_material = plain.worlds["GGG"].agent("agent:001").fundamental
+        worst = min(worst, linked_material - plain_material)
+    assert worst < -20, f"能源冲击只把材料股拉低了 {worst} 个基点，行业网络没起作用"
 
 
 def test_industry_shock_arrives_with_lag_not_same_day() -> None:
@@ -50,7 +56,7 @@ def test_news_tone_shifts_crowd_side_bias() -> None:
     calendar = TradingCalendar("Asia/Shanghai", rs.CN.sessions, frozenset(), frozenset({2026}))
     world = MarketWorld(31, ruleset=rs.CN, calendar=calendar, start_date=date(2026, 3, 2),
                         agent_count=4, extra_lev=0, extra_alloc=0, crowd_size=50)
-    world.news.append(Disclosure(-1, 0, SourceType.WIRE, 8_000, "利好", 200))
+    world.news.append(Disclosure(1, 0, SourceType.WIRE, 8_000, "利好", 200))
     assert world.news_tone() > 0
-    world.news.append(Disclosure(-2, 0, SourceType.WIRE, 8_000, "利空", -400))
+    world.news.append(Disclosure(2, 0, SourceType.WIRE, 8_000, "利空", -400))
     assert world.news_tone() < 0 or world.news_tone() == 0

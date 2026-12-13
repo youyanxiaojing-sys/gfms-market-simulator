@@ -1,0 +1,23 @@
+{
+  "name": "跑测试",
+  "code": "REL001",
+  "industry": "科技",
+  "market": "CN",
+  "as_of": "2026-12-10",
+  "note": "",
+  "policy_rate_pct": 3.1,
+  "inflation_pct": 0.3,
+  "gdp_growth_pct": 5,
+  "unemployment_pct": 5.1,
+  "oil_price": 78,
+  "price": 25,
+  "eps": 1,
+  "book_value_per_share": 8.3,
+  "total_shares": 2000000000,
+  "revenue_growth_pct": 10.0,
+  "free_float_pct": 60.0,
+  "days": 20,
+  "seeds": 6,
+  "agents": 8,
+  "crowd": 400
+}

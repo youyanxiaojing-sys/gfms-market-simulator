@@ -286,15 +286,19 @@ def test_admin_fork_compares_without_touching_parent() -> None:
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         store = Store(f"{tmp}/f.db")
-        terminal = Terminal(store=store)
-        for _ in range(5):
-            terminal.step()
-        parent_head = terminal.cn.worlds["AAA"].chain.head
-        result = terminal.admin_fork({"market": "CN", "stock": "AAA", "day": 2, "preset": "stress"})
-        assert result["ok"] is True
-        assert terminal.cn.worlds["AAA"].chain.head == parent_head
-        assert result["fork"]["parent_price"] is not None
-        store.close()
+        try:
+            terminal = Terminal(store=store)
+            for _ in range(5):
+                terminal.step()
+            parent_head = terminal.cn.worlds["AAA"].chain.head
+            result = terminal.admin_fork({"market": "CN", "stock": "AAA", "day": 2, "preset": "stress"})
+            assert result["ok"] is True, result.get("message")
+            assert terminal.cn.worlds["AAA"].chain.head == parent_head
+            assert result["fork"]["parent_price"] is not None
+        finally:
+            # 必须在 finally 里关：断言失败时若跳过 close()，Windows 上临时目录删不掉，
+            # 真正的失败原因会被 PermissionError 盖住（这个坑已经踩过一次）。
+            store.close()
 
 
 def test_limitations_endpoint_lists_assumptions() -> None:
@@ -312,7 +316,8 @@ def test_limitations_endpoint_lists_assumptions() -> None:
 def test_large_order_returns_risk_hint() -> None:
     server, base = start_server()
     try:
-        result = post_json(base + "/api/order", {"side": "sell", "qty": 50_000, "price": 10_000})
+        # 初始现金提高后权益变大，需更大单才能触发“仓位集中”提示（约占总权益 30% 以上）
+        result = post_json(base + "/api/order", {"side": "sell", "qty": 95_000, "price": 10_000})
         assert result["ok"] is True
         assert result.get("hints"), "大额订单应当给出风险提示"
     finally:
@@ -430,8 +435,11 @@ def test_truth_reveal_endpoint() -> None:
         post_json(base + "/api/admin/rumor", {"market": "CN", "stock": "AAA", "effect_bps": -120})
         data = get_json(base + "/api/reveal?market=CN&stock=AAA")
         assert data["ok"] is True
-        assert "policy_rate_bps" in data["latent"]
-        assert data["rumors"] and data["rumors"][0]["true_effect_bps"] == 0
+        # 默认单机模式不泄露潜变量真值与事件真实影响，只给公布值
+        assert data["latent"] is None
+        assert data["rumors"], "注入的传闻应出现在揭示结果里（但只含公开字段）"
+        assert all("true_effect_bps" not in item for item in data["rumors"])
+        assert all("true_effect_bps" not in item for item in data["events"])
     finally:
         server.shutdown()
         server.server_close()
@@ -680,6 +688,23 @@ def test_risk_panel_endpoint() -> None:
         server.server_close()
 
 
+def test_step_during_intraday_closes_the_day_once() -> None:
+    """盘中（刚开过盘）点「推进交易日」应把当天走完到收盘，天数只 +1。"""
+    server, base = start_server()
+    try:
+        post_json(base + "/api/admin/boundary", {"boundary": "morning"})
+        assert get_json(base + "/api/state")["day"] == 0
+        assert get_json(base + "/api/admin/sessions")["intraday"] is True
+
+        stepped = post_json(base + "/api/step", {})
+        assert stepped["ok"] is True
+        assert get_json(base + "/api/state")["day"] == 1          # 只前进一天
+        assert get_json(base + "/api/admin/sessions")["intraday"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_intraday_boundaries_advance_terminal_only_at_close() -> None:
     server, base = start_server()
     try:
@@ -687,9 +712,8 @@ def test_intraday_boundaries_advance_terminal_only_at_close() -> None:
         assert morning["ok"] is True and morning["finished"] is False
         assert get_json(base + "/api/state")["day"] == 0
 
-        blocked = post_json(base + "/api/step", {})
-        assert blocked["ok"] is False
-        assert "盘中" in blocked["message"]
+        # 盘中点「推进交易日」不该被一巴掌打回来，它应当把这一天走完到收盘、
+        # 天数 +1（只结算一次）。单独一条测试覆盖，见 test_step_...。
 
         post_json(base + "/api/admin/boundary", {"boundary": "afternoon"})
         close = post_json(base + "/api/admin/boundary", {"boundary": "close"})

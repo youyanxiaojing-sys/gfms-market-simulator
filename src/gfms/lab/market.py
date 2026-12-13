@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from datetime import date
 
 from gfms.core.bonds import BondModel
-from gfms.content.prototypes import SUPPLEMENTARY_PROTOTYPES
+from gfms.content.prototypes import SUPPLEMENTARY_PROTOTYPES, BALANCE_PROTOTYPES
+from gfms.content.causal_network import macro_shocks_for
 from gfms.core.gold import GoldModel
 from gfms.core.macro import MacroBook, clamp
 from gfms.core.calendar import SessionSpec, TradingCalendar
@@ -71,7 +72,7 @@ EVENT_PROTOTYPES = (
                    duration_days=(4, 10), effect_bps=(50, 160), conflicts=("demand",),
                    text_key="export_boom"),
     EventPrototype("commodity_crash", "supply", 2, 180,
-                   duration_days=(2, 6), effect_bps=(30, 120), conflicts=("energy",),
+                   duration_days=(2, 6), effect_bps=(30, 120), conflicts=("commodity",),
                    text_key="commodity_crash"),
 )
 
@@ -123,6 +124,24 @@ INDUSTRY_PROTOTYPES = (
 
 STYLES = ("momentum", "contrarian", "value", "herd", "noise", "panic", "confident")
 
+# 散户风险档位（与交易风格正交）：决定资金量级、仓位胆量、对情绪/事件的敏感度。
+# 真实散户结构：保守型(稳中求进)占多数但钱少、成长型(不多不少)占多数、激进型(赌狗)占少数但钱多敢梭哈。
+# 资金区间单位 = 本币最小单位（1 元 = 100），即 3_000_000 = 3 万元。
+RISK_PROFILES = ("conservative", "balanced", "aggressive")
+# 档位占比（加权随机）：保守 40% / 成长 40% / 激进 20%
+RISK_PROFILE_ROLL = (40, 80, 100)  # 累计阈值：<40 保守、40-80 成长、>=80 激进
+RISK_PROFILE_CASH = {
+    "conservative": (3_000_000, 8_000_000),     # 3万 - 8万：钱少，稳中求进
+    "balanced": (8_000_000, 30_000_000),        # 8万 - 30万：不多不少
+    "aggressive": (30_000_000, 100_000_000),    # 30万 - 100万：钱多，敢梭哈
+}
+# 档位 → 决策参数：仓位预算比例(%)、手数乘数、情绪敏感度(news权重)、从众敏感度(herd权重)、下单阈值
+RISK_PROFILE_PARAMS = {
+    "conservative": {"budget_frac": 10, "lot_mult": 0, "news_w": 1, "herd_w": 1, "idle_pct": 70},
+    "balanced":     {"budget_frac": 25, "lot_mult": 1, "news_w": 2, "herd_w": 1, "idle_pct": 60},
+    "aggressive":   {"budget_frac": 50, "lot_mult": 2, "news_w": 3, "herd_w": 2, "idle_pct": 40},
+}
+
 COMPANY_PROTOTYPES = (
     EventPrototype("factory_fire", "company", 2, 120,
                    duration_days=(5, 15), effect_bps=(-250, -80), conflicts=("plant",),
@@ -153,6 +172,11 @@ class MarketAgent:
     gold: int = 0
     attention: int = 3
     style: str = "noise"
+    risk_profile: str = "balanced"
+    # 行业信心值(0-100)：这个散户对"当前这只股票所在行业"的熟悉/看好程度。
+    # 科技股里高信心的 = 懂芯片的人，医疗股里高信心的 = 懂医疗的人。
+    # 信心高 → 更愿意交易、仓位更大、对行业新闻更敏感。
+    industry_affinity: int = 50
 
 
 @dataclass(slots=True)
@@ -195,8 +219,13 @@ class MarketWorld:
         macro=None,
         crowd_size: int = 0,
         crowd_activation_bps: int = 150,
+        fundamental_anchor: int = FUNDAMENTAL_INITIAL,
     ) -> None:
         self.seed = int(master_seed)
+        # 价值锚：默认 10_000（即 100.00 元）。现有三十家公司全部从这个价位开局，
+        # 所以默认值不能动，一动所有历史存档的价格体系就错位了。
+        # 现实对齐推演会把它改成真实股价，让新世界站在真实价位上。
+        self.fundamental_anchor = max(1, int(fundamental_anchor))
         self.ruleset = ruleset
         self.calendar = calendar
         self.start_date = start_date
@@ -218,6 +247,19 @@ class MarketWorld:
         self.disabled_prototypes = frozenset(disabled_prototypes)
         self.opening_auction = opening_auction
         self._day_state: dict | None = None
+        self._last_trading_day: date | None = None
+        # 冲击后快速反映：事件/加息注入时置为冲击幅度，做市商报价中心直接跳到
+        # 新基本面（full pass-through），日常才走 /20 的缓慢回归。否则 fundamental
+        # 变了但 center 只动 1/20，股价纹丝不动，控制台就成了"安慰剂"。
+        self._shock_center_bias = 0
+        # 收盘后注入事件时，一次性冲击先存这儿，等下一个交易日开盘再执行。
+        # 只改基本面没用：实测注入 -300bp（-3%）的诉讼，第二天只跌 0.29%，
+        # 几天后还被噪声推回去涨了 3.5%——学生看到"注入了利空反而涨"，学不到东西。
+        self._pending_open_shock = 0
+        # 事件存续期内的"砸盘压力"：负数代表利空还在发酵，正数是利好还在吹。
+        # 有了它，事件当天起就会有一波真实的恐慌抛售（或追涨买入），
+        # 而不是只靠做市商慢慢挪报价——那样根本压不出连续阴线。
+        self._event_pressure = 0
         # 管理端可调旋钮：风险偏移、维持保证金加成、事件频率、做市商价差
         self.risk_bias = 0
         self.maintenance_bonus = 0
@@ -234,6 +276,7 @@ class MarketWorld:
             + INDUSTRY_PROTOTYPES
             + (COMPANY_PROTOTYPES if company_events else ())
             + SUPPLEMENTARY_PROTOTYPES
+            + BALANCE_PROTOTYPES
         )
         for prototype in prototypes:
             self.events.register(prototype)
@@ -242,10 +285,22 @@ class MarketWorld:
         self.causal_log: list[dict] = []
         self.event_history: list[dict] = []
         self.rumor_sentiment_bps = 0
+        # 微观事件聚合情绪：大量一级/二级微事件（犯罪恐慌、道路施工、供应商延误……）
+        # 单条影响可忽略，但每天几十条聚合成一个慢速情绪因子，稍许抬升/压低市场情绪。
+        # 这是"小影响很多，聚合起来是个稍大一点的影响"的载体。
+        self.micro_sentiment_bps = 0
+        # 数据意外情绪：经济数据公布的好坏，短期扰动市场情绪（与传闻分开，互不污染）。
+        self.data_sentiment_bps = 0
         self._hawkes = 0.0
         self.player_dividends = 0
         self.trades: list[Trade] = []
         self.closes: list[int] = []
+        # 每天收盘把当天的 开/高/低/收/量 记一行，专门给 K 线用。
+        # 为什么不能只靠 self.trades：内存成交流水在存档里会被裁到 300 条
+        # （见 slim 那一段），倒流装回来再拿 trades 重建日线，就只能重建出
+        # 最近几根，早期柱子全丢——这就是"倒流后 K 线变样"的根子。
+        # 这个数组一天加一行，1 万天也就几百 KB，永远不会被裁。
+        self.daily_ohlcv: list[tuple[str, int, int, int, int, int, int]] = []
         self._secular_bps = int(self.rng.ephemeral('genesis', 'secular', stock).integers(-40, 41))
         self._secular_level = 10_000
         self.risk = 30  # 潜在风险偏好，整数，按日自回归进化
@@ -253,7 +308,11 @@ class MarketWorld:
         self._frozen_by_client: dict[str, int] = {}
         self._agents: dict[str, MarketAgent] = {}
         self.crowd_size = int(crowd_size)
-        self.crowd_account_cap = 200  # 独立账户上限，超过后复用，兼顾真实感与性能
+        # 独立账户上限：散户数在 200-500 之间时跟随（2000 人→500 个不同性格，
+        # 而不是只建 200 个账户反复复用），超过 500 封顶——散户行为模式本就
+        # 只有 7 种风格，个体差异靠资金/持仓/阈值随机化，500 组参数足够；
+        # 完全跟随 crowd_size（2000 账户）会让开户与每日决策慢 10 倍，测试跑不动。
+        self.crowd_account_cap = max(200, min(500, self.crowd_size))
         self.crowd_activation_bps = int(crowd_activation_bps)
         self._crowd_keys: tuple[str, ...] = tuple(
             f"crowd:{index:03d}" for index in range(min(40, self.crowd_size))
@@ -351,7 +410,7 @@ class MarketWorld:
                 sec_available=self.ledger.create_account(key, AccountType.ASSET, sec_unit, "可用证券"),
                 sec_frozen=self.ledger.create_account(key, AccountType.ASSET, sec_unit, "冻结证券"),
                 sec_pending=self.ledger.create_account(key, AccountType.ASSET, sec_unit, "T+1 待交收"),
-                fundamental=FUNDAMENTAL_INITIAL,
+                fundamental=self.fundamental_anchor,
                 initial_shares=int(shares_per_agent),
                 bond=self.ledger.create_account(key, AccountType.ASSET, self._bond_unit, "债券持有"),
                 gold=self.ledger.create_account(key, AccountType.ASSET, self._gold_unit, "黄金持有"),
@@ -388,6 +447,10 @@ class MarketWorld:
 
     def agent_keys(self) -> tuple[str, ...]:
         return tuple(sorted(self._agents))
+
+    def _anchor(self) -> int:
+        """本世界的价值锚（基本面回归目标）。默认 100.00 元，现实对齐时是真实股价。"""
+        return getattr(self, "fundamental_anchor", FUNDAMENTAL_INITIAL)
 
     def agents(self) -> tuple[MarketAgent, ...]:
         return tuple(self._agents[key] for key in sorted(self._agents))
@@ -474,12 +537,20 @@ class MarketWorld:
                 )
             )
         # 三十项公布指标按各自日历发布；只有主指标进入新闻，其余进公布库。
+        # 数据意外 → 情绪：公布值相对上期可见值的变化（意外成分），短期冲击市场情绪。
+        # 这正是"每月/每周公布某种数据，数据好坏影响人们情绪"的载体。
+        data_surprise_bps = 0
         for spec in self.macro.due(self._day_index):
             gate = self.rng.ephemeral("macro", "publish", spec.key, day.isoformat())
             noise = int(gate.integers(-spec.noise_bps, spec.noise_bps + 1))
             publish_day, value, _version = self.macro.publish(spec.key, self._day_index, noise)
             if spec.key not in self.macro.MAJOR:
                 continue
+            prev = self.macro.visible(spec.key, self._day_index - 1)
+            surprise = 0
+            if prev is not None:
+                surprise = clamp((value - prev) // 2, -80, 80)
+                data_surprise_bps += surprise
             self.news.append(
                 Disclosure(
                     event_id=-(len(self.news) + 1),
@@ -487,9 +558,15 @@ class MarketWorld:
                     source=SourceType.OFFICIAL,
                     credibility_bps=9_500,
                     text=f"{spec.label}公布 {value / 100:.2f}%",
-                    true_effect_bps=self.macro.latent(spec.key),
+                    # 数据"意外"（相对上期的变化），不是绝对值——绝对值(利率3.25%→325bp、
+                    # 失业率5%→500bp)会让 news_tone 恒正，把"数据本身的值"误当"对市场的影响"。
+                    true_effect_bps=surprise,
                 )
             )
+        # 数据意外情绪：慢速衰减，短期扰动代理的风险偏好与下单方向。
+        self.data_sentiment_bps = clamp(
+            self.data_sentiment_bps * 3 // 4 + data_surprise_bps, -250, 250,
+        )
         self.bond.yield_bps = clamp(50 + self.macro.state.policy_rate_bps + self.risk // 10, 10, 2_000)
         self.gold.advance(
             self.macro.state.policy_rate_bps,
@@ -526,6 +603,16 @@ class MarketWorld:
                 "level": self.events.prototypes[instance.prototype_key].level,
                 "effect_bps": instance.effect_bps,
             })
+            # 事件→宏观因子 的第一跳：战争→油价、供给冲击→通胀、加息→利率……
+            # 只在这里直接改共享宏观账的潜变量，之后的传导全走滞后矩阵，因果单向。
+            for factor, sign in macro_shocks_for(instance.prototype_key):
+                self.macro.apply_shock(factor, sign * instance.effect_bps)
+                self.causal_log.append({
+                    "day": self._day_index,
+                    "source": instance.prototype_key,
+                    "target": f"macro:{factor}",
+                    "amount": sign * instance.effect_bps,
+                })
             self.graph.propagate("event", instance.effect_bps, self._day_index)
             prototype = self.events.prototypes[instance.prototype_key]
             lag = 1 if prototype.level >= 3 else 0
@@ -535,6 +622,16 @@ class MarketWorld:
                 self.news.append(disclose(prototype, instance, default_source(prototype),
                                           self._day_index + lag))
         drift_bps = self.events.daily_drift_bps()
+        # 微观事件聚合情绪：当天所有一二级微事件的净效应，慢速累积成情绪因子，
+        # 再以较小权重并入漂移。单条可忽略，聚合后是个"稍大一点的影响"。
+        micro_net = sum(
+            instance.effect_bps for instance in spawned
+            if self.events.prototypes[instance.prototype_key].level <= 2
+        )
+        self.micro_sentiment_bps = clamp(
+            self.micro_sentiment_bps * 4 // 5 + micro_net // 4, -120, 120,
+        )
+        drift_bps += self.micro_sentiment_bps // 3
         if drift_bps:
             self.causal_log.append({
                 "day": self._day_index,
@@ -545,14 +642,10 @@ class MarketWorld:
         for node, amount in self.graph.pop_due(self._day_index):
             drift_bps += amount
             self.causal_log.append({"day": self._day_index, "source": "relation", "target": node, "amount": amount})
-        # 金融条件与劳动力市场向实体经济的传导：利率高、失业高，需求走弱。
-        macro_drift = clamp(
-            -(self.macro.state.policy_rate_bps - 300) // 20
-            - (self.macro.state.unemployment_bps - 500) // 40,
-            -30,
-            30,
-        )
-        drift_bps += macro_drift
+        # 金融条件与劳动力市场向实体经济的传导已改由 content/causal_network.py 的
+        # SECTOR_EXPOSURE 矩阵承担（带方向/强度/滞后，行业分化）。这里不再做全局
+        # 同质化的 macro_drift，否则会与行业分化传导重复计数、自相矛盾。
+        # 见 StockMarket.run_day 里的 MacroTransmission。
         due = [item for item in self._lagged if item[0] <= self._day_index]
         self._lagged = [item for item in self._lagged if item[0] > self._day_index]
         for _due_day, channel, amount in due:
@@ -571,17 +664,32 @@ class MarketWorld:
             self.chain.append(self._day_index, digest)
             self._day_index += 1
             return ("done", digest)
-        previous_close = self.book.last_price() or FUNDAMENTAL_INITIAL
+        previous_close = self.book.last_price() or self._anchor()
         self._maybe_corporate_actions(day, previous_close)
-        previous_close = self.book.last_price() or FUNDAMENTAL_INITIAL
+        previous_close = self.book.last_price() or self._anchor()
         self._enforce_margins(day, previous_close)
-        halted = any(event.effect_bps <= -150 for event in self.events.active)
+        # 停牌阈值：只留真正该停的情况（比如 -1100bp 以上的灾难级事件）。
+        # 这条以前定在 -350，结果「严重/极端」档反而价格冻结完全没反应——
+        # 越重跌越狠的直觉被打破了，学生注入极端利空看到的是价格纹丝不动。
+        # 真实市场也不靠停牌来限制跌幅：A 股是 ±10% 涨跌停板，打到板就封住，
+        # 但股票还在交易。日常跌幅交给涨跌停板自然约束就够了。
+        halted = any(event.effect_bps <= -1_100 for event in self.events.active)
         if self._day_index and self._day_index % 60 == 0:
             self._pay_dividend(day, 10)
         self.halted = halted
+        # 昨天收盘后注入的事件，冲击在这里落地：开盘第一件事就把价格打到新水平，
+        # 形成真实的跳空缺口（日线上看得见一根低开的柱子），而不是指望代理慢慢消化。
+        pending_shock = int(getattr(self, "_pending_open_shock", 0) or 0)
+        if pending_shock and not halted:
+            self._pending_open_shock = 0
+            band_close = previous_close
+            self._shock_sweep(pending_shock, self.calendar.open_ms(day), "openevt")
+            previous_close = self.book.last_price() or previous_close
+        else:
+            band_close = previous_close
         if self.opening_auction and not halted:
             self._run_opening_auction(day, previous_close)
-        band = self.ruleset.price_band(previous_close)
+        band = self.ruleset.price_band(band_close)
         windows = self._session_windows(day)
         open_ms = min(start for start, _ in windows)
 
@@ -606,6 +714,9 @@ class MarketWorld:
             network_drift = drift_bps - self.events.daily_drift_bps()
             # 传闻：注意力越低越容易信，澄清后情绪清零
             sentiment = self.rumor_sentiment_bps * max(0, 6 - agent.attention) // 3
+            # 数据意外情绪：经济数据公布的好坏，短期扰动所有代理的风险偏好。
+            # 与传闻分开存、分开衰减，互不污染（传闻可被澄清清零，数据情绪不行）。
+            sentiment += self.data_sentiment_bps // 2
             # 单日总漂移封顶：事件簿再乱，基本面一天最多动 1.2%，避免堆事件把公司砸穿。
             total_drift = (shock_bps + visible_event_drift + network_drift + self.exogenous_drift_bps)
             base_cap = 80 if admin_drift else 250
@@ -616,9 +727,10 @@ class MarketWorld:
             )
             # 基本面围绕长期锚慢速回归：没有这条，随机游走会让大量公司跌到退市线，
             # 长跑样本被截断，典型事实统计也就失真了。
-            agent.fundamental += (FUNDAMENTAL_INITIAL - agent.fundamental) // 1_500
+            anchor = getattr(self, "fundamental_anchor", FUNDAMENTAL_INITIAL)
+            agent.fundamental += (anchor - agent.fundamental) // 1_500
             # 价值区间硬边界：防止长期单边漂移把公司砸到零或吹到天上。
-            agent.fundamental = max(6_500, min(15_000, agent.fundamental))
+            agent.fundamental = max(anchor * 65 // 100, min(anchor * 150 // 100, agent.fundamental))
             if halted:
                 continue
             # 注意力随波动上升：高波动时代理更频繁地看盘下单，形成波动聚集的结构性反馈。
@@ -638,7 +750,13 @@ class MarketWorld:
                     {"agent": key, "index": index, "band": band, "day": day.isoformat()},
                 )
 
-        self._secular_level = max(4_000, min(20_000, self._secular_level + self._secular_bps))
+        # 长期锚的漂移：均值回归到温和上行（均衡每天约 +10bp，年化 +2.5%，符合真实
+        # 市场的长期上涨），叠加随机扰动形成牛熊交替的周期波动，而不是创世后固定单向。
+        # 边界收紧到 ±20%（8000–12000），一只股票的长期价值不会一年内腰斩或翻倍，
+        # 除非有重大基本面事件——这由事件系统负责，不靠长期锚的无界漂移。
+        secular_gen = self.rng.ephemeral("secular", "drift", day.isoformat())
+        self._secular_bps = (self._secular_bps * 9 // 10) + int(secular_gen.integers(-6, 7)) + 1
+        self._secular_level = max(8_000, min(12_000, self._secular_level + self._secular_bps))
         self.breaker_active = False
         if self.ruleset.closing_auction:
             self.scheduler.schedule(
@@ -650,7 +768,11 @@ class MarketWorld:
         self._sfc_step()
         self._schedule_crowd(day, windows)
         self._schedule_feedback()
+        # 事件砸盘：消息一出，持仓的人争着跑，价格才会连着几根阴线。
+        # 只调做市商报价没用——那是温和的重新定价，不是抛售。
+        self._schedule_event_pressure(day, windows)
         close_ms = max(end for _, end in windows)
+        self._last_trading_day = day
         self._day_state = {
             "day": day,
             "close_ms": close_ms,
@@ -700,40 +822,246 @@ class MarketWorld:
         factor = max(-600, min(600, -delta_bps * 48 // 100))
         for agent in self.agents():
             agent.fundamental = max(1, agent.fundamental * (10_000 + factor) // 10_000)
-        day = (self._day_state or {}).get("day")
+        # 收盘后 _day_state 是 None，用最后交易日兜底：教育性场景下"点了加息，
+        # 盘面必须立刻有反应"，不能等下一交易日代理重新下单才体现。
+        day = (self._day_state or {}).get("day") or self._last_trading_day
         if day is not None:
             ts = max(self.clock.now_ms, self.calendar.open_ms(day))
+            # 已收盘的日子不要再挂单撮合：那个时间戳晚于收盘，单子永远等不到对手盘，
+            # 会变成永久冻结订单，下一次收盘就报"收盘后仍有未释放的冻结订单"。
+            # 此时只改基本面，价格按新基本面在下一次开盘体现。
+            if ts >= self.calendar.close_ms(day):
+                # 已收盘：不挂单，但冲击要排队到下一个交易日开盘执行，
+                # 否则"点了加息，第二天盘面纹丝不动"，学生以为按钮坏了。
+                try:
+                    cap = 1_200
+                    pending = int(getattr(self, "_pending_open_shock", 0) or 0) + int(factor)
+                    self._pending_open_shock = max(-cap, min(cap, pending))
+                except Exception:
+                    pass
+                self.causal_log.append({"day": self._day_index, "source": "policy_rate",
+                                        "target": "market", "amount": factor})
+                return {"price_before": before or 0,
+                        "price_after": self.book.last_price() or 0,
+                        "deferred": True}
             self._rate_shock_seq += 1
+            self._shock_center_bias = factor  # 冲击后做市商报价中心直接跳到新基本面
             for key in self.agent_keys():
                 if key in self._exclude_from_auto:
                     continue
                 self._agent_order(key, 900 + self._rate_shock_seq, day, ts, prefix="rate:")
+            self._shock_center_bias = 0
+            self._shock_sweep(factor, ts, "rate")
             self._check_breaker(day, ts)
         self.causal_log.append({"day": self._day_index, "source": "policy_rate",
                                 "target": "market", "amount": factor})
         return {"price_before": before or 0, "price_after": self.book.last_price() or 0}
 
+    def _shock_sweep(self, effect_bps: int, ts: int, prefix: str) -> None:
+        """冲击后强制在目标价成交：挂一买一卖两笔同价限价单，自动撮合成交，
+        把 last_price 精确打到冲击后的新水平。
+
+        市价扫盘依赖盘口深度，开盘/收盘时盘口薄，扫不动、价格只动一分钱。
+        同价限价单走正常撮合（不违反 I2 价格只来自撮合），可靠地把价格打到位。
+        """
+        if effect_bps == 0:
+            return
+        last = self.book.last_price() or self._anchor()
+        target = max(1, int(last * (10_000 + effect_bps) // 10_000))
+        target = self._round_tick(target)
+        low, high = self.ruleset.price_band(last)
+        target = max(low, min(high, target))
+        lot = self.ruleset.lot_size
+        seller = buyer = None
+        for key in self.agent_keys():
+            if key in self._exclude_from_auto:
+                continue
+            agent = self._agents[key]
+            if seller is None and self.ledger.balance(agent.sec_available) >= lot:
+                seller = key
+                continue  # 卖方和买方必须是不同代理，否则触发自成交防范被撤单
+            if buyer is None and key != seller and self.ledger.balance(agent.cash_available) >= lot * target:
+                buyer = key
+            if seller and buyer:
+                break
+        if seller is None or buyer is None:
+            return
+        qty = lot
+        # 先清掉盘口旧挂单，否则卖单会吃已有的高价买单、成交价停在旧价，价格打不到位。
+        # 撤单必须顺带释放冻结（和 _close_session 同一套动作），只调 book.cancel
+        # 会把冻结记录留成孤儿，导致那一天的收盘检查报"仍有未释放的冻结订单"。
+        for order in list(self.book.open_orders()):
+            for ev in self.book.cancel(order.order_id, ts):
+                if isinstance(ev, Cancelled):
+                    self._unfreeze(ev.order_id, ev.remaining_qty, ts)
+        self.place_order(buyer, Side.BUY, qty, price=target,
+                         client_order_id=f"{prefix}:swb:{self._rate_shock_seq}", ts=ts)
+        self.place_order(seller, Side.SELL, qty, price=target,
+                         client_order_id=f"{prefix}:sws:{self._rate_shock_seq}", ts=ts)
+
 
 
     def apply_event_now(self, effect_bps: int, tag: str = "news") -> dict[str, int]:
-        """事件注入时立即重估基本面并重新撮合，避免“消息发了价格不动”。"""
+        """事件注入时立即重估基本面并重新撮合，避免"消息发了价格不动"。"""
         before = self.book.last_price()
         for agent in self.agents():
             agent.fundamental = max(1, agent.fundamental * (10_000 + effect_bps) // 10_000)
-        day = (self._day_state or {}).get("day")
+        # 收盘后也要重新报价：用最后交易日兜底，让"注入事件"立刻体现在价格上。
+        day = (self._day_state or {}).get("day") or self._last_trading_day
         if day is not None:
             ts = max(self.clock.now_ms, self.calendar.open_ms(day))
+            if ts >= self.calendar.close_ms(day):
+                # 已收盘：不能挂单成交，但冲击不能就这么算了。
+                # 存起来，下一个交易日开盘第一件事就把它打进价格，
+                # 让日线出现真实的跳空缺口，而不是慢慢漂。
+                try:
+                    cap = 1_200          # 单次最多 ±12%，防止极端参数把价格打穿
+                    pending = int(getattr(self, "_pending_open_shock", 0) or 0) + int(effect_bps)
+                    self._pending_open_shock = max(-cap, min(cap, pending))
+                except Exception:
+                    pass
+                self.causal_log.append({"day": self._day_index, "source": tag,
+                                        "target": "market", "amount": effect_bps})
+                return {"price_before": before or 0,
+                        "price_after": self.book.last_price() or 0,
+                        "deferred": True}
             self._rate_shock_seq += 1
+            self._shock_center_bias = effect_bps  # 冲击后做市商报价中心直接跳到新基本面
             for key in self.agent_keys():
                 if key in self._exclude_from_auto:
                     continue
                 self._agent_order(key, 950 + self._rate_shock_seq, day, ts, prefix=f"{tag}:")
+            self._shock_center_bias = 0
+            self._shock_sweep(effect_bps, ts, tag)
         self.causal_log.append({"day": self._day_index, "source": tag,
                                 "target": "market", "amount": effect_bps})
         return {"price_before": before or 0, "price_after": self.book.last_price() or 0}
 
+    def _schedule_event_pressure(self, day: date, windows: list[tuple[int, int]]) -> None:
+        """事件存续期内，安排真实的砸盘 / 追涨订单。
+
+        为什么必须有这一层：
+        只让做市商把报价中心往下挪，本质是"温和重估"，每天只动几个基点，
+        被日常噪声一口吃掉。学生注入「重大诉讼」想看的是"消息一出，持仓的人争着跑，
+        连着几天阴线"，那就得真的有人往下砸。
+
+        力度跟事件当前影响挂钩：-300bp 大约砸 6 笔市价卖单，分散在当天各个时段。
+        """
+        pressure = 0
+        try:
+            for event in self.events.active:
+                if not getattr(event, "intervention", False):
+                    continue
+                pressure += int(event.current_effect_bps())
+        except Exception:
+            pressure = 0
+        self._event_pressure = pressure
+        if not pressure:
+            return
+        lot = self.ruleset.lot_size
+        selling = pressure < 0
+        count = max(1, min(14, abs(pressure) // 40))
+        gen = self.rng.ephemeral("evt-pressure", "orders", day.isoformat())
+        mid = self.book.last_price() or self._anchor()
+        candidates: list[str] = []
+        for key in self.agent_keys():
+            if key in self._exclude_from_auto:
+                continue
+            agent = self._agents[key]
+            if agent.kind == "mm":          # 做市商不参与砸盘，它是提供流动性的
+                continue
+            if selling:
+                if self.ledger.balance(agent.sec_available) >= lot * 2:
+                    candidates.append(key)
+            else:
+                if self.ledger.balance(agent.cash_available) >= lot * mid * 2:
+                    candidates.append(key)
+        if not candidates:
+            return
+        for index in range(count):
+            key = candidates[int(gen.integers(0, len(candidates)))]
+            start, end = windows[int(gen.integers(0, len(windows)))]
+            when = start + int(gen.integers(0, max(1, end - start)))
+            self.scheduler.schedule(
+                when,
+                Phase.ORDER,
+                f"evt#{day.isoformat()}#{index}",
+                "event_pressure",
+                {"agent": key, "side": "sell" if selling else "buy", "index": index},
+            )
+        # 尾盘再补一笔：利空发酵时，收盘前会有最后一波抛售（尾盘杀跌）。
+        # 少了这一笔，盘中抄底盘会把价格拉回去，日线收成红柱子，
+        # 学生看到"大跌的利空却收红"，就觉得事件根本没生效。
+        close_ms = max(end for _, end in windows)
+        tail_when = max(close_ms - 240_000, close_ms - 1)
+        tail_key = candidates[int(gen.integers(0, len(candidates)))]
+        self.scheduler.schedule(
+            tail_when,
+            Phase.ORDER,
+            f"evt#{day.isoformat()}#tail",
+            "event_pressure",
+            {"agent": tail_key, "side": "sell" if selling else "buy", "index": 99},
+        )
+
+    def _event_pressure_order(self, payload: dict, ts: int) -> None:
+        """事件砸盘单：用市价单直接吃对手盘，确保成交、确保价格真的动。
+
+        市价单必须带保护价（涨跌停边界），否则撮合层会拒单——
+        漏了这一步的时候，砸盘单全部被静默拒掉，价格纹丝不动。
+        """
+        key = str(payload.get("agent", ""))
+        agent = self._agents.get(key)
+        if agent is None:
+            return
+        lot = self.ruleset.lot_size
+        selling = str(payload.get("side", "sell")) == "sell"
+        mid = self.book.last_price() or agent.fundamental
+        low, high = self.ruleset.price_band(mid)
+        if selling:
+            available = self.ledger.balance(agent.sec_available)
+            if available < lot:
+                return
+            gen = self.rng.ephemeral("evt-qty", key, str(self._day_index),
+                                     str(payload.get("index", 0)))
+            # 一次卖掉持仓的 2%~6%：太少（1~5 手）根本推不动价格，
+            # 实测五笔砸单只把价格打进 0.27%，日线照样收阳。
+            total_lots = available // lot
+            pct = int(gen.integers(2, 7))
+            lots = max(1, min(total_lots, max(1, total_lots * pct // 100)))
+            qty = lots * lot
+            self.place_order(
+                key, Side.SELL, qty, price=None, protection_price=low,
+                order_type="market",
+                client_order_id=f"evt:{self._day_index}:{payload.get('index', 0)}",
+                ts=ts, previous_close=mid,
+            )
+        else:
+            spend = self.ledger.balance(agent.cash_available)
+            if spend < lot * mid:
+                return
+            # 买入用现金的 1%~3%：和卖出（持仓 2%~6%）对称。
+            # 以前固定花 5%，七笔下来推掉三成多现金，利好重档 6 天能涨 22%——
+            # 太夸张，不符合真实市场的消息反应幅度。
+            gen = self.rng.ephemeral("evt-qty-buy", key, str(self._day_index),
+                                     str(payload.get("index", 0)))
+            # 0.3%~1%：利好的追涨单必须比砸盘单保守得多。
+            # 原因是市场本身不对称——代理手里现金远多于持股，
+            # 同样比例买进对价格的推力比卖出大好几倍，对称设置会让
+            # 一个利好把股价 6 天吹上去 26%。
+            pct = int(gen.integers(3, 11))
+            budget = max(lot * mid, spend * pct // 1_000)
+            qty = max(1, budget // max(1, mid) // lot) * lot
+            if qty < lot:
+                return
+            self.place_order(
+                key, Side.BUY, qty, price=None, protection_price=high,
+                order_type="market",
+                client_order_id=f"evt:{self._day_index}:{payload.get('index', 0)}",
+                ts=ts, previous_close=mid,
+            )
+
     def herding_bps(self) -> int:
-        """羊群信号：最近五日的涨跌方向占比，正数偏多、负数偏空。"""
+        """羊群信号：最近五日的涨跌方向占比，正数偏多，负数偏空。"""
         recent = self.closes[-5:]
         if len(recent) < 2:
             return 0
@@ -745,7 +1073,7 @@ class MarketWorld:
         """业绩—资金流反馈：赚钱的代理吸走亏损代理的一小部分现金，形成财富演化。"""
         if self._day_index % 30 != 0 or self._day_index == 0:
             return 0
-        price = self.book.last_price() or FUNDAMENTAL_INITIAL
+        price = self.book.last_price() or self._anchor()
         ranked = []
         for agent in self.agents():
             if agent.key in self._exclude_from_auto:
@@ -810,8 +1138,28 @@ class MarketWorld:
         if existing is not None:
             return existing
         lot = self.ruleset.lot_size
-        shares_each = max(lot, self.total_shares // (self.crowd_size * 4) // lot * lot)
-        cash_each = max(10_000, self.total_shares * 10_000 // max(1, self.crowd_size) // 4)
+        # 风险档位：确定性加权随机（保守 40% / 成长 40% / 激进 20%）。
+        rp_roll = int(self.rng.ephemeral("genesis", "risk", key).integers(0, 100))
+        risk_profile = ("conservative" if rp_roll < RISK_PROFILE_ROLL[0]
+                        else "balanced" if rp_roll < RISK_PROFILE_ROLL[1]
+                        else "aggressive")
+        # 资金按档位分层 + 同档位内随机区间：不是每人一样多，也不是随便乱给。
+        # 激进型(赌狗)钱多敢梭哈、成长型不多不少、保守型(稳中求进)钱少谨慎，
+        # 同档位内再随机取一值，体现"激进型之间也有贫富差异"。
+        cash_lo, cash_hi = RISK_PROFILE_CASH[risk_profile]
+        cash_each = int(self.rng.ephemeral("genesis", "cash", key).integers(cash_lo, cash_hi + 1))
+        cash_each = cash_each // 1000 * 1000  # 取整到千
+        # 行业信心值(0-100)：这个散户对"当前这只股票所在行业"的熟悉/看好程度。
+        # 幂律分布更真实——少数人特别懂一个行业(信心>80)，多数人半懂不懂(40-70)，
+        # 极少数完全不懂(<20)。用平方映射把均匀随机压向两端之间偏中。
+        aff_roll = int(self.rng.ephemeral("genesis", "affinity", key).integers(0, 101))
+        industry_affinity = 50 + (aff_roll - 50) * 6 // 10  # 缩放到 20-80 为主带，再叠加少数极端
+        industry_affinity = max(0, min(100, industry_affinity))
+        # 散户持股：总股本有限，散户总共最多持 1/4 股本，每人至少 1 股。
+        # 此前 max(lot, ...) 强制每人至少一手，2000 人 × 100 股 = 20 万股
+        # 超过总股本 10 万，造成超发（账本 issuer 负余额被击穿）。
+        # 散户多时初始持零股（种子持仓），之后按手交易即可。
+        shares_each = max(1, self.total_shares // 4 // max(1, self.crowd_size))
         agent = MarketAgent(
             key=key, kind="retail",
             cash_available=self.ledger.create_account(key, AccountType.ASSET, self.ruleset.currency, "散户现金"),
@@ -819,10 +1167,12 @@ class MarketWorld:
             sec_available=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户持股"),
             sec_frozen=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户冻结股"),
             sec_pending=self.ledger.create_account(key, AccountType.ASSET, f"SEC:{self.stock}", "散户待交收"),
-            fundamental=FUNDAMENTAL_INITIAL, initial_shares=shares_each,
+            fundamental=self.fundamental_anchor, initial_shares=shares_each,
             bond=self.ledger.create_account(key, AccountType.ASSET, self._bond_unit, "散户债券"),
             gold=self.ledger.create_account(key, AccountType.ASSET, self._gold_unit, "散户黄金"),
             style=STYLES[int(self.rng.ephemeral("genesis", "style", key).integers(0, len(STYLES)))],
+            risk_profile=risk_profile,
+            industry_affinity=industry_affinity,
         )
         self._agents[key] = agent
         self._post("genesis:crowd:cash",
@@ -837,22 +1187,38 @@ class MarketWorld:
 
 
     def news_tone(self) -> int:
-        """最近几条披露的平均倾向（基点）：正数偏利好，负数偏利空。散户据此加仓或减仓。"""
-        recent = [item.true_effect_bps for item in self.news[-5:]]
+        """最近事件的净倾向（基点）：正数偏利好，负数偏利空。散户据此加仓或减仓。
+
+        只统计"事件披露"（event_id > 0）——宏观数据公布(event_id<0)已走 data_sentiment_bps、
+        财报(event_id<0)已走 _earnings_drift_bps，它们的 effect_bps 语义是"数据绝对值/意外"
+        而非"对市场影响"，混进来会污染情绪（宏观绝对值 325~500bp 会让 news_tone 恒正）。
+        事件披露的 effect_bps 语义正确（利好正/利空负），净效应总和让大事件主导、
+        不被高频微事件淹没，sum 也避免 floor 除法让 -0.x 恒变 -1。
+        """
+        recent = [item.true_effect_bps for item in self.news[-30:] if item.event_id > 0]
         if not recent:
             return 0
-        average = sum(recent) // len(recent)
-        return max(-15, min(15, average // 20))
+        net = sum(recent)
+        return max(-15, min(15, net // 40))
 
 
     def _crowd_decision(self, agent: MarketAgent, gen, mid: int):
-        """单个散户的决策：风格 + 持仓 + 现金 + 新闻，给不出合理单子就不下单。"""
+        """单个散户的决策：风格 + 风险档位 + 持仓 + 现金 + 新闻，给不出合理单子就不下单。"""
         lot = self.ruleset.lot_size
         cash = self.ledger.balance(agent.cash_available)
         held = (self.ledger.balance(agent.sec_available)
                 + self.ledger.balance(agent.sec_pending))
         price = max(1, mid)
         style = agent.style
+        # 风险档位参数：仓位胆量、手数、对情绪/事件的敏感度、下单积极性。
+        p = RISK_PROFILE_PARAMS.get(agent.risk_profile, RISK_PROFILE_PARAMS["balanced"])
+        # 行业信心值：这个散户懂不懂/看不看好当前这只股票所在行业。
+        # 信心高 → 交易更频繁(阈值低)、对行业新闻更敏感。
+        # 注意：news_tone 当前恒 ≤0（事件原型利空偏多，是"长期阴跌"根因），
+        # 任何对 news 的放大都会放大这个永远偏空的信号。故 news 调制暂不启用，
+        # 等 news 中心化(长期阴跌修复)后再接回；当前只保留"懂行的人交易更频繁"。
+        aff = agent.industry_affinity
+        aff_idle_bonus = (50 - aff) // 10   # 信心越低越懒：idle 阈值抬升(最多 ±3)
         ret = self._last_return_bps
         news = self.news_tone()
         herd = self.herding_bps()
@@ -871,14 +1237,25 @@ class MarketWorld:
             score = 30 if ret < 0 else 10
         else:
             score = int(gen.integers(-20, 21))
-        score += news * 2 + herd // 15
-        if abs(score) < 8 and int(gen.integers(0, 100)) < 60:
+        # 情绪/事件敏感度按风险档位放大或缩小：
+        # 激进型(赌狗)追热点随大流，保守型(稳中求进)只看自己的价值判断。
+        # (行业信心的 news 调制暂缓：见上文 news_tone 恒 ≤0 的说明，等 news 中心化再接回)
+        score += news * p["news_w"] + herd * p["herd_w"] // 15
+        idle_pct = min(95, p["idle_pct"] + aff_idle_bonus)
+        if abs(score) < 8 and int(gen.integers(0, 100)) < idle_pct:
             return None
         side = "buy" if score >= 0 else "sell"
         wealth = cash + held * price
         lots = 1 + min(4, abs(score) // 25)
+        # 手数按风险档位：激进型敢下重注、保守型小额试水。
+        lot_mult = p["lot_mult"]
+        if lot_mult == 0:
+            lots = max(1, lots // 2)
+        elif lot_mult == 2:
+            lots = lots * 2
         if side == "buy":
-            budget = max(0, cash * 25 // 100)
+            # 仓位预算按风险档位：激进型敢用一半现金、保守型只用一成。
+            budget = max(0, cash * p["budget_frac"] // 100)
             affordable = budget // price // lot
             lots = min(lots, affordable)
             if held * price * 2 > wealth:  # 仓位已经很重，减少追买
@@ -909,7 +1286,7 @@ class MarketWorld:
                 * min(300, max(60, vol_ratio)) // 10_000_000 * excitation)
         activated = int(gen.poisson(max(0.0, float(mean))))
         activated = min(activated, self.crowd_size)
-        mid = self.book.last_price() or FUNDAMENTAL_INITIAL
+        mid = self.book.last_price() or self._anchor()
         for index in range(activated):
             individual = int(gen.integers(0, min(self.crowd_account_cap, self.crowd_size)))
             key = f"crowd:{individual:03d}"
@@ -929,7 +1306,14 @@ class MarketWorld:
                 continue
             side, qty = decision
 
-            offset = int(gen.integers(-6, 7)) * self.ruleset.tick_size
+            # 主动吃单：买单愿意出略高价、卖单愿意出略低价（而不是对称挂价），
+            # 这样订单流更容易碰到做市商的对手盘、持续成交，推动价格连续演变。
+            # 此前 offset 对称分布(-6~+6)，买/卖单约 25% 概率碰到做市商报价，
+            # 导致分钟线 74% 平盘、"一节一节抽搐"。偏主动后成交率提到约六成。
+            if side == "buy":
+                offset = int(gen.integers(-2, 11)) * self.ruleset.tick_size
+            else:
+                offset = int(gen.integers(-11, 3)) * self.ruleset.tick_size
             self.scheduler.schedule(
                 when, Phase.ORDER, f"crowd#{day.isoformat()}#{index}", "crowd_order",
                 {"key": key, "side": side, "qty": qty, "offset": offset, "index": index,
@@ -1008,6 +1392,8 @@ class MarketWorld:
                 self._run_closing_auction(day, event.time_ms)
             elif event.kind == "crowd_order":
                 self._crowd_order(event.payload, event.time_ms)
+            elif event.kind == "event_pressure":
+                self._event_pressure_order(event.payload, event.time_ms)
             elif event.kind == "agent_order":
                 self._agent_order(
                     str(event.payload["agent"]),
@@ -1031,6 +1417,34 @@ class MarketWorld:
             0 if not self.closes else (close_price - self.closes[-1]) * 10_000 // max(1, self.closes[-1])
         )
         self.closes.append(close_price)
+        # 把当天的 开高低收量 记下来，K 线以后直接读它，不再依赖会被裁的成交流水。
+        # 从列表尾部往前扫，因为当天成交一定在最后；扫到日期不对就停，
+        # 这样即使跑了上万天、成交流水很长，每天也只碰当天那几百条。
+        try:
+            todays: list[Trade] = []
+            for trade in reversed(self.trades):
+                if self.calendar.local_date(trade.ts) != day:
+                    break
+                todays.append(trade)
+            todays.reverse()
+            if todays:
+                open_px = todays[0].price
+                high_px = max(t.price for t in todays)
+                low_px = min(t.price for t in todays)
+                volume = sum(t.qty for t in todays)
+            else:
+                # 一整天零成交（比如停牌），用收盘价画一根一字线，
+                # 不能跳过——跳过的话柱数就和交易日数对不上了。
+                open_px = high_px = low_px = close_price
+                volume = 0
+            if not isinstance(getattr(self, "daily_ohlcv", None), list):
+                self.daily_ohlcv = []
+            self.daily_ohlcv.append((
+                day.isoformat(), int(open_px), int(high_px), int(low_px),
+                int(close_price), int(volume), len(todays),
+            ))
+        except Exception:
+            pass
 
         digest = state_digest(self.snapshot(day))
         self.chain.append(self._day_index, digest)
@@ -1097,6 +1511,7 @@ class MarketWorld:
         ts: int,
         previous_close: int | None = None,
         order_type: str = "limit",
+        bypass_fair_floor: bool = False,
     ) -> list[object]:
         """玩家与代理共用的下单入口：先校验规则，再冻结，再交给撮合。"""
         agent = self._agents[agent_key]
@@ -1115,16 +1530,30 @@ class MarketWorld:
                 return [Rejected(client_order_id, RejectReason.INVALID, ts)]
             effective = price
 
-        reference = previous_close if previous_close is not None else (self.book.last_price() or FUNDAMENTAL_INITIAL)
+        reference = previous_close if previous_close is not None else (self.book.last_price() or self._anchor())
         peers = [item.fundamental for item in self.agents()
                  if item.key not in self._exclude_from_auto]
         fair = sum(peers) // max(1, len(peers))
         fair_anchor = fair * self._secular_level // 10_000 if fair else 0
+        # 涨跌停带必须基于真实成交价（昨收），绝不能用"理论价值"算。
+        # 踩过的坑：这只股票市价 122.39、理论价值被抬到 173.83，
+        # reference 被拉高后涨跌停带整体上移，真实价格的买单全掉到带外被拒，
+        # 一天 857 笔买单进不来，市场直接停摆、K 线连续几十天一字线。
+        band_ref = reference
         if fair_anchor and abs(reference - fair_anchor) * 10_000 // max(1, fair_anchor) > 3_000:
-            reference = (reference * 2 + fair_anchor) // 3
-        low, high = self.ruleset.price_band(reference)
-        if (fair_anchor and side is Side.SELL
-                and effective < fair_anchor * 75 // 100):
+            band_ref = reference          # 带只认市价，理论价值不参与
+        low, high = self.ruleset.price_band(band_ref)
+        # 卖单防砸盘下限：取"理论价值的 75%"和"市价的 80%"里更低的那个。
+        # 只认理论价值会出事——理论价值可能长期高于市价（本例 173 vs 122），
+        # 下限卡在 130.37，市价 122.39 的卖单全部被判违规，买卖双方都下不进来。
+        floor = 0
+        if fair_anchor:
+            floor = fair_anchor * 75 // 100
+            market_floor = reference * 80 // 100
+            if market_floor < floor:
+                floor = market_floor
+        if (not bypass_fair_floor and floor and side is Side.SELL
+                and effective < floor):
             return [Rejected(client_order_id, RejectReason.INVALID, ts)]
         if not low <= effective <= high:
             return [Rejected(client_order_id, RejectReason.INVALID, ts)]
@@ -1253,7 +1682,10 @@ class MarketWorld:
             # 库存偏离越多，保留价越往对手方向挪；波动越大，价差越宽。
             inv_bps = (inventory - base) * 10_000 // base
             skew_bps = max(-120, min(120, -inv_bps * 35 // 100))
-            half_spread_bps = 8 + min(30, vol_bps // 6) + abs(skew_bps) // 3
+            # 半价差压窄到 3~12bp：价差若还是 15~20bp，散户的限价单（mid±6bp）
+            # 永远够不到对手盘，成交不发生、价格纹丝不动，分钟线就"74% 平盘 + 偶发大跳变"。
+            # 窄价差让订单流能持续成交，价格围绕均衡点连续小步演变，更接近真实分钟线。
+            half_spread_bps = max(3, 2 + min(10, vol_bps // 15) + abs(skew_bps) // 8)
             spread = max(self.ruleset.tick_size, mid * half_spread_bps * self.mm_spread_pct // 1_000_000)
             # 报价中枢向“市场平均基本面”靠一部分：消息改变基本面后，
             # 价格才会经由做市商报价逐步反映出来，而不是只盯着上一笔成交价。
@@ -1261,7 +1693,43 @@ class MarketWorld:
                      if item.key not in self._exclude_from_auto]
             anchor = sum(peers) // max(1, len(peers))
             anchor = anchor * self._secular_level // 10_000
-            center = anchor * (10_000 + skew_bps) // 10_000
+            # 报价中心锚定市场价格，每天向长期价值锚靠拢一小步（约 5%）。
+            # 若像旧版那样直接锚在 anchor，价格偏离价值时报价会超出涨跌停被拒、
+            # 做市商退出、流动性枯竭，价格卡死并一路阴跌。贴近市场价才能持续供流动性，
+            # 同时保留向价值锚缓慢回归的趋势，形成"跌中有反弹、涨中有回落"的多尺度结构。
+            # 报价中心锚定市场价格，向当前基本面靠拢。
+            # 收敛速度要看偏离大小和有没有人为事件在推：
+            #   平时 /20（每天 5%），让价格平滑演化，不做剧烈跳动；
+            #   事件存续期内 /3，让利空/利好真的在几天里压出形状，
+            #     否则每天只动 1/20，会被 ±25bp 的日常噪声完全吃掉
+            #     （实测：-300bp 的诉讼在跑了 185 天的库上推不动价格，
+            #      学生看到"注入利空反而涨"，这工具就废了）；
+            #   偏离超过 200bp 时 /5，价格严重脱离价值时套利资金会加快进场。
+            gap_bps = abs(anchor - mid) * 10_000 // max(1, mid)
+            if getattr(self, "_event_pressure", 0):
+                pull = 3
+            elif gap_bps > 200:
+                pull = 5
+            else:
+                pull = 20
+            center = mid + (anchor - mid) // pull
+            # 冲击后快速反映：事件/加息注入时，报价中心直接按冲击幅度跳变（full pass-through），
+            # 让"点了按钮、股价立刻动"。日常没有冲击时 _shock_center_bias 为 0，走上面的缓慢回归。
+            if self._shock_center_bias:
+                center = center * (10_000 + self._shock_center_bias) // 10_000
+            # 行业/跨市场传导直接进入报价中枢：source 行业当日涨跌沿产业链传导到本股票的
+            # drift（exogenous_drift_bps），做市商据此调整报价，让“医疗涨→科技涨→材料涨”
+            # 的链条直接体现在价格上。此前传导只进 fundamental，而 fundamental 的微小变化
+            # 够不到 value 代理的下单门槛、其他代理又不看 fundamental，链条沉在基本面里
+            # 价格纹丝不动，行业相关性近乎为零。这里让价格直接对传导做出反应。
+            drift_bps = getattr(self, "exogenous_drift_bps", 0) or 0
+            drift_bps = max(-250, min(250, drift_bps))
+            center = center * (10_000 + drift_bps) // 10_000
+            # 订单流噪声：真实市场的报价中枢每天都有随机漂移，价格即使没有基本面变化
+            # 也围绕均衡点小幅波动，消除“整天平盘、收盘价纹丝不动”的失真。
+            mm_noise = int(self.rng.ephemeral("mm", "noise", day.isoformat(), str(index)).integers(-25, 26))
+            center = center * (10_000 + mm_noise) // 10_000
+            center = center * (10_000 + skew_bps) // 10_000
             # 队列反应：盘口哪边厚，做市商就在哪边多挂一点，让五档形状有依据。
             bid_depth = sum(o.qty for o in self.book.open_orders()
                             if o.side is Side.BUY and o.account != key)
@@ -1281,14 +1749,17 @@ class MarketWorld:
                 # 极端波动下做市商完全撤离，流动性瞬间消失
                 return
             if vol_ratio > 145 or abs(inv_bps) > 150:
-                # 压力时只报能减少库存的一侧
+                # 压力时只报能减少库存偏离的一侧：
+                # 库存少(skew_bps>0) 报买价补回库存；库存多(skew_bps<0) 报卖价减库存。
+                # 此前方向写反（库存多时报买、库存少时报卖），做市商库存越滚越大、
+                # 只挂买不挂卖，盘口 ask 永远为空，玩家的买入单找不到对手盘无法成交。
                 if skew_bps > 0:
-                    self.place_order(key, Side.SELL, qty, price=ask,
-                                     client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:a",
-                                     ts=ts, previous_close=mid)
-                else:
                     self.place_order(key, Side.BUY, qty, price=bid,
                                      client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:b",
+                                     ts=ts, previous_close=mid)
+                else:
+                    self.place_order(key, Side.SELL, qty, price=ask,
+                                     client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:a",
                                      ts=ts, previous_close=mid)
                 return
             self.place_order(key, Side.BUY, qty, price=bid, client_order_id=f"{prefix}{key}:{day.isoformat()}:{index}:b", ts=ts, previous_close=mid)
@@ -1421,11 +1892,17 @@ class MarketWorld:
         side, qty = self._fit_order(agent, side, qty, mid)
         if qty < self.ruleset.lot_size:
             return
-        # 只有价值型锚在基本面上，其余形态锚在当前市价，避免把价格系统性地拉回基本面。
-        anchor = agent.fundamental if agent.kind == "value" else mid
+        # 所有形态都锚在市场价格附近，保证报价落在涨跌停内、能成交。
+        # value 代理的"价值判断"已体现在方向选择上（fundamental 高于市价就买、低于就卖），
+        # 报价若锚在 fundamental，价格偏离大时会超出涨跌停被拒，抄底/止盈力量失效，
+        # 这是"只跌不涨、价格卡死"的直接来源之一。
+        anchor = mid
         spread_bps = int(gen.integers(3, 61))
         offset = max(self.ruleset.tick_size, anchor * spread_bps // 10_000)
-        raw = anchor - offset if side is Side.BUY else anchor + offset
+        # 主动出价：买单愿意出略高于市价、卖单愿意出略低于市价，让买卖单交叉、
+        # 产生真实的价格发现。否则买单锚 mid-offset、卖单锚 mid+offset 永远不交叉，
+        # 成交全压在做市商报价上，而做市商报价钉在 mid，价格被钉死、整天“平”。
+        raw = anchor + offset if side is Side.BUY else anchor - offset
         if int(gen.integers(0, 100)) < 55:
             # 一部分订单直接吃盘口，避免整日没有成交、价格序列被零收益卡住
             raw = anchor + (self.ruleset.tick_size if side is Side.BUY else -self.ruleset.tick_size)
@@ -1504,7 +1981,7 @@ class MarketWorld:
             + qty
         )
         position = shares * price
-        cap = max(0, agent.initial_shares * FUNDAMENTAL_INITIAL // 2)
+        cap = max(0, agent.initial_shares * self._anchor() // 2)
         if loan_balance + shortfall > min(position * 70 // 100, cap):
             return False
         self._post(
@@ -1551,7 +2028,7 @@ class MarketWorld:
                     needed = max(self.ruleset.lot_size, shortfall * 100 // max(1, mid))
                     qty = min(shares, needed // self.ruleset.lot_size * self.ruleset.lot_size)
                     qty = max(self.ruleset.lot_size, qty)
-                self.place_order(
+                result = self.place_order(
                     agent.key,
                     Side.SELL,
                     qty,
@@ -1559,7 +2036,20 @@ class MarketWorld:
                     client_order_id=f"margin:{day.isoformat()}:{agent.key}",
                     ts=ts,
                     previous_close=mid,
+                    bypass_fair_floor=True,
                 )
+                if not any(isinstance(e, Accepted) for e in result):
+                    # 强平卖单被规则拒掉时降档：按前收价挂出，确保清算单能进盘口
+                    self.place_order(
+                        agent.key,
+                        Side.SELL,
+                        qty,
+                        price=mid,
+                        client_order_id=f"margin:{day.isoformat()}:{agent.key}:retry",
+                        ts=ts,
+                        previous_close=mid,
+                        bypass_fair_floor=True,
+                    )
 
     def adjusted_closes(self, mode: str = "none") -> list[int]:
         """三种口径：none 不复权、backward 后复权、forward 前复权。"""
@@ -1812,7 +2302,7 @@ class MarketWorld:
         price = self.book.last_price()
         if price is None:
             return None
-        reference = self.closes[-1] if self.closes else FUNDAMENTAL_INITIAL
+        reference = self.closes[-1] if self.closes else self._anchor()
         low, high = self.ruleset.price_band(reference)
         if price >= high:
             return "limit_up"

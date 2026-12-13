@@ -25,6 +25,6 @@ def test_luck_and_skill_reports_percentile() -> None:
 
 def test_scenario_catalog_has_twelve_entries() -> None:
     catalog = scenario_catalog()
-    assert len(catalog) == 12
+    assert len(catalog) == 15
     assert all(item["questions"] and item["indicators"] for item in catalog)
-    assert len(SCENARIOS) == 12
+    assert len(SCENARIOS) == 15

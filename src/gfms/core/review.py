@@ -56,18 +56,18 @@ def review(trades: list[PlayerTrade], closes: list[int], capital: int = 0) -> di
 
     flags: list[str] = []
     if len(trades) / days > 0.5:
-        flags.append(f"交易 {len(trades)} 笔，平均每个交易日 {len(trades) / days:.2f} 笔，属于过度交易")
+        flags.append(f"交易 {len(trades)} 笔，平均每个交易日 {len(trades) / days:.2f} 笔，属于过度交易（买卖太频繁，手续费和税会悄悄吃掉你的利润）")
     if chase:
-        flags.append(f"{chase} 笔买入发生在价格高于五日均线 1% 以上，接近追涨")
+        flags.append(f"{chase} 笔买入发生在价格高于五日均线 1% 以上，接近追涨（价格已经涨高时追着买，容易买在短期高点）")
     if panic:
-        flags.append(f"{panic} 笔卖出发生在价格低于五日均线 1% 以下，接近杀跌")
+        flags.append(f"{panic} 笔卖出发生在价格低于五日均线 1% 以下，接近杀跌（价格已经跌深时恐慌卖出，容易卖在短期低点）")
     if gain_sells and loss_sells and gain_sells * 10 > (gain_sells + loss_sells) * 6:
-        flags.append(f"{gain_sells} 笔卖出在成本之上、{loss_sells} 笔在成本之下，倾向卖出盈利单、留下亏损单")
+        flags.append(f"{gain_sells} 笔卖出在成本之上、{loss_sells} 笔在成本之下，倾向卖出盈利单、留下亏损单（这是处置效应：赚一点就急着卖、亏了却死扛不卖）")
     largest = max((trade.price * trade.qty for trade in trades), default=0)
     if capital and largest * 100 > capital * 30:
-        flags.append(f"单笔最大订单约占总权益的 {largest * 100 // capital}%，仓位偏集中")
+        flags.append(f"单笔最大订单约占总权益的 {largest * 100 // capital}%，仓位偏集中（把太多钱押在一只股票上，跌一次就伤筋动骨）")
     if not flags:
-        flags.append("没有明显的追涨杀跌或过度交易迹象")
+        flags.append("没有明显的追涨杀跌或过度交易迹象，做得不错")
 
     return {
         "trades": len(trades),

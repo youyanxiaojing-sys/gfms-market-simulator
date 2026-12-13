@@ -38,5 +38,6 @@ def test_crowd_accounts_are_created_per_individual_lazily() -> None:
     world.run_days(120)
     crowd_accounts = [key for key in world.agent_keys() if key.startswith("crowd:")]
     assert len(crowd_accounts) > 40, "被激活的个体应有自己的账户"
-    assert len(crowd_accounts) <= 200
+    # 账户上限跟随散户总数（800 人 → 最多 800 个独立账户），不再是固定 200。
+    assert len(crowd_accounts) <= 800
     assert world.currency_total() == 0

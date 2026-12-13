@@ -35,18 +35,36 @@ class MacroState:
     trade_balance_bps: int = 0             # 贸易差额
     consumer_confidence: int = 100         # 消费者信心，一百为中性
     business_confidence: int = 100         # 企业信心，一百为中性
+    oil_price_bps: int = 10_000            # 油价指数，一万为基准（中东战争/供给冲击驱动）
+    # 商业周期（景气/不景气）：慢速、有记忆的周期成分，驱动产出缺口，形成牛熊交替的
+    # 宏观波段。正值=扩张，负值=收缩。这是"市场也有景气不景气"的载体。
+    business_cycle_bps: int = 0
 
-    def step(self, shock_bps: int) -> None:
-        """按日推进：通胀带惯性，产出缺口均值回复，政策利率按泰勒规则小步调整。"""
+    def step(self, shock_bps: int = 0, *, day_index: int = 0) -> None:
+        """按日推进：通胀带惯性，产出缺口均值回复，政策利率按泰勒规则小步调整。
+
+        商业周期与油价是慢变量：商业周期驱动产出缺口（景气/不景气），
+        油价均值回归（战争/供给冲击经 apply_shock 注入）。
+        day_index 仅用于商业周期的确定性周期相位，缺省为 0 不影响其余行为。
+        """
+        import math
+        # 商业周期：约 250 个交易日（一年）一个完整周期，确定性演化（I4 无随机）。
+        # 慢速叠加到产出缺口上，形成"市场有景气也有不景气"的宏观波段。
+        cycle = int(math.sin(day_index / 40.0) * 300)
+        self.business_cycle_bps = self.business_cycle_bps * 9 // 10 + cycle // 10
+        self.business_cycle_bps = clamp(self.business_cycle_bps, -500, 500)
+
         self.inflation_bps = clamp(
             self.inflation_bps + self.output_gap_bps // 20 + shock_bps // 10,
             0,
             1_500,
         )
-        # 产出缺口除了外生冲击，还受信贷条件与融资成本驱动（金融到实体的投资渠道）。
+        # 产出缺口除了外生冲击，还受信贷条件与融资成本驱动（金融到实体的投资渠道），
+        # 再叠加商业周期（景气不景气）。商业周期用滞后方式进入：周期分量驱动今天的缺口，
+        # 但货币政策对缺口的传导天然滞后（信贷渠道在 credit_growth 里已经滞后累积）。
         credit_impulse = self.credit_growth_bps // 100 - self.policy_rate_bps // 150
         self.output_gap_bps = clamp(
-            self.output_gap_bps * 9 // 10 + shock_bps + credit_impulse,
+            self.output_gap_bps * 9 // 10 + shock_bps + credit_impulse + self.business_cycle_bps // 20,
             -1_000, 1_000,
         )
         target = (
@@ -166,6 +184,7 @@ class MacroBook:
                 ("business_confidence", "企业信心", 8, "business_confidence", 20),
                 ("housing_starts", "新开工", 25, "credit_growth_bps", 60),
                 ("commodity_price", "大宗商品价格指数", 20, "inflation_bps", 10),
+                ("oil_price", "原油价格指数", 15, "oil_price_bps", 1),
                 ("energy_intensity", "能源强度", 10, "potential_growth_bps", 60),
                 ("potential_growth", "潜在增速估计", 8, "potential_growth_bps", 60),
             )
@@ -186,7 +205,34 @@ class MacroBook:
         if day_index == self._last_step_day:
             return
         self._last_step_day = day_index
-        self.state.step(shock_bps)
+        self.state.step(shock_bps, day_index=day_index)
+
+    def apply_shock(self, factor: str, amount_bps: int) -> None:
+        """事件→宏观因子的第一跳：把事件冲击直接加到对应潜变量上。
+
+        用于"中东战争→油价、供给冲击→通胀、政策冲击→利率"这类外生冲击。
+        只有这里能直接改潜变量，其余传播一律走 SECTOR_EXPOSURE 的滞后传导，
+        保证因果单向、不重复计数。
+        """
+        s = self.state
+        if factor == "oil_price":
+            s.oil_price_bps = clamp(s.oil_price_bps + amount_bps, 4_000, 25_000)
+        elif factor == "policy_rate":
+            s.policy_rate_bps = clamp(s.policy_rate_bps + amount_bps, 0, 1_500)
+        elif factor == "risk_premium":
+            s.risk_premium_bps = clamp(s.risk_premium_bps + amount_bps, 10, 1_500)
+        elif factor == "inflation":
+            s.inflation_bps = clamp(s.inflation_bps + amount_bps, 0, 1_500)
+        elif factor == "output_gap":
+            s.output_gap_bps = clamp(s.output_gap_bps + amount_bps, -1_000, 1_000)
+        elif factor == "fx_index":
+            s.fx_index = clamp(s.fx_index + amount_bps, 5_000, 20_000)
+        elif factor == "unemployment":
+            s.unemployment_bps = clamp(s.unemployment_bps + amount_bps, 100, 2_000)
+        elif factor == "credit_growth":
+            s.credit_growth_bps = clamp(s.credit_growth_bps + amount_bps, -500, 2_000)
+        else:
+            raise KeyError(f"未知宏观因子：{factor}")
 
     def latent(self, key: str) -> int:
         spec = self.spec.get(key)

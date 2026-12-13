@@ -129,6 +129,20 @@ class Ledger:
     def accounts(self) -> tuple[Account, ...]:
         return tuple(self._accounts[i] for i in sorted(self._accounts))
 
+    def compact(self, keep: int = 8_000) -> int:
+        """裁掉较早的分录，只保留最近 keep 笔。
+
+        余额（_balances）、单元合计（_unit_totals）、幂等索引都不受影响，
+        账本自检照常按合计判定。目的是避免完整状态快照随交易天数无限膨胀
+        （此前 185 个交易日把单市场账本撑到 70 MB，一天写盘 78 MB）。
+        """
+        if keep <= 0 or len(self._journal) <= keep:
+            return 0
+        dropped = len(self._journal) - keep
+        self._journal = self._journal[-keep:]
+        self._by_key = {txn.idempotency_key: txn for txn in self._journal}
+        return dropped
+
     # ---------- 过账 ----------
 
     def post(
